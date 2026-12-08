@@ -1,0 +1,423 @@
+mod config;
+mod game;
+mod hook;
+mod physics;
+
+use std::ffi::c_void;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{HMODULE, TRUE};
+use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
+use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+
+use crate::config::ConfigWatcher;
+use crate::physics::{DriveCamState, Vec3, apply_offset};
+
+static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
+static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+static CONFIG_ENABLED: AtomicBool = AtomicBool::new(true);
+static DRIVECAM_ACTIVE: AtomicBool = AtomicBool::new(true);
+static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
+
+struct Runtime {
+    config: ConfigWatcher,
+    physics: DriveCamState,
+    start: Instant,
+    last_frame: Option<Instant>,
+    last_game_ms: Option<u32>,
+    last_log: Option<Instant>,
+    trace_path: PathBuf,
+    trace_out: Option<BufWriter<File>>,
+    trace_rows: u32,
+}
+
+fn log_line(msg: &str) {
+    let Some(path) = LOG_PATH.get() else { return };
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
+fn module_dir(hmodule: HMODULE) -> PathBuf {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(hmodule, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return PathBuf::from(".");
+    }
+    let s = String::from_utf16_lossy(&buf[..len]);
+    PathBuf::from(s).parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+unsafe extern "C" fn on_cam_cycle_can_activate(
+    prompt: *mut u8,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+) -> u32 {
+    let orig_addr = ORIG_CAM_CYCLE_CAN_ACTIVATE.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return 0x363;
+    }
+    let orig = unsafe {
+        std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, usize, usize, usize) -> u32>(
+            orig_addr,
+        )
+    };
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
+        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base) } {
+            unsafe {
+                let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
+                let saved = count_p.read_unaligned();
+                count_p.write_unaligned(2);
+                let res = orig(prompt, a2, a3, a4);
+                count_p.write_unaligned(saved);
+                return res;
+            }
+        }
+    }
+    unsafe { orig(prompt, a2, a3, a4) }
+}
+
+unsafe extern "C" fn on_cam_cycle_update_label(
+    prompt: *mut u8,
+    out: *mut u8,
+    ctx: *mut u8,
+    a4: usize,
+) {
+    let orig_addr = ORIG_CAM_CYCLE_UPDATE_LABEL.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let orig = unsafe {
+        std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *mut u8, *mut u8, usize)>(
+            orig_addr,
+        )
+    };
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
+        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base) } {
+            unsafe {
+                let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
+                let p0_p = vs.add(game::VIEW_STATE_PRESET_0_AT).cast::<u32>();
+                let p1_p = vs.add(game::VIEW_STATE_PRESET_1_AT).cast::<u32>();
+                let idx_p = vs.add(game::VIEW_STATE_ACTIVE_IDX_AT).cast::<u32>();
+                let saved = (
+                    count_p.read_unaligned(),
+                    p0_p.read_unaligned(),
+                    p1_p.read_unaligned(),
+                    idx_p.read_unaligned(),
+                );
+                count_p.write_unaligned(2);
+                p0_p.write_unaligned(1);
+                p1_p.write_unaligned(1);
+                idx_p.write_unaligned(u32::from(DRIVECAM_ACTIVE.load(Ordering::Acquire)));
+                orig(prompt, out, ctx, a4);
+                count_p.write_unaligned(saved.0);
+                p0_p.write_unaligned(saved.1);
+                p1_p.write_unaligned(saved.2);
+                idx_p.write_unaligned(saved.3);
+                return;
+            }
+        }
+    }
+    unsafe { orig(prompt, out, ctx, a4) }
+}
+
+unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8) {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 || !CONFIG_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    unsafe {
+        if game::fp_vehicle_toggle_view_state(base).is_none() {
+            return;
+        }
+        if game::cam_cycle_prompt_fired(base) {
+            let next = !DRIVECAM_ACTIVE.load(Ordering::Acquire);
+            DRIVECAM_ACTIVE.store(next, Ordering::Release);
+            log_line(&format!(
+                "fp-drivecam: 1P vehicle camera mode -> {}",
+                if next { "DriveCam (2/2)" } else { "Standard 1P (1/2)" }
+            ));
+        }
+    }
+}
+
+unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 || !game::ptr_ok(cam as u64) {
+        return;
+    }
+    let Some(rt_lock) = RUNTIME.get() else {
+        return;
+    };
+    let Ok(mut rt) = rt_lock.try_lock() else {
+        return;
+    };
+
+    let now = Instant::now();
+    if rt.config.reload_if_changed(now, false) {
+        CONFIG_ENABLED.store(rt.config.current.enabled, Ordering::Release);
+        log_line(&format!("reloaded {}", rt.config.path().display()));
+    }
+    let cfg = rt.config.current;
+    if !cfg.enabled {
+        rt.physics.reset();
+        rt.last_frame = None;
+        rt.last_game_ms = None;
+        return;
+    }
+
+    let Some(veh) = (unsafe { game::active_ground_vehicle(base) }) else {
+        rt.physics.reset();
+        rt.last_frame = None;
+        rt.last_game_ms = None;
+        return;
+    };
+    let veh_ptr = veh.ptr;
+    let veh_pose = veh.pose;
+
+    let dt_wall = rt
+        .last_frame
+        .map_or(0.016, |prev| now.saturating_duration_since(prev).as_secs_f32());
+    if rt.last_frame.is_none() || dt_wall >= 0.001 {
+        rt.last_frame = Some(now);
+    }
+
+    let (game_ms, time_step) = unsafe { game::game_time(base) };
+    let dt_game = match rt.last_game_ms {
+        None => {
+            rt.last_game_ms = Some(game_ms);
+            if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                0.016
+            }
+        }
+        Some(prev_ms) if game_ms == prev_ms => 0.0,
+        Some(prev_ms) => {
+            rt.last_game_ms = Some(game_ms);
+            let delta_ms = game_ms.wrapping_sub(prev_ms);
+            if delta_ms > 350 {
+                1.0
+            } else if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                delta_ms as f32 * 0.001
+            }
+        }
+    };
+    let effective_wall = if dt_game > 0.35 { 1.0 } else { dt_wall };
+    let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
+
+    unsafe {
+        let read_v3 = |off: usize| -> Vec3 {
+            let f = cam.add(off).cast::<f32>();
+            Vec3::new(f.read_unaligned(), f.add(1).read_unaligned(), f.add(2).read_unaligned())
+        };
+        let right = read_v3(game::CAM_RIGHT_AT);
+        let fwd = read_v3(game::CAM_FWD_AT);
+        let up = read_v3(game::CAM_UP_AT);
+        let pos = read_v3(game::CAM_POS_AT);
+        if !right.is_finite() || !fwd.is_finite() || !up.is_finite() || !pos.is_finite() {
+            return;
+        }
+
+        let fov_mult = cam.add(game::CAM_FOV_MULT_AT).cast::<f32>().read_unaligned();
+        let zoom_x = cam.add(game::CAM_ZOOM_X_AT).cast::<f32>().read_unaligned();
+        let aiming = (fov_mult.is_finite() && fov_mult < 0.96) || (zoom_x.is_finite() && zoom_x < 0.95);
+
+        let off = rt.physics.step(
+            veh_ptr,
+            veh_pose,
+            fwd,
+            veh.two_wheeler,
+            aiming,
+            active,
+            dt_game,
+            effective_wall,
+            &cfg,
+        );
+
+        if cfg.trace_csv {
+            if rt.trace_out.is_none()
+                && let Ok(f) = File::create(&rt.trace_path)
+            {
+                let mut w = BufWriter::new(f);
+                let _ = writeln!(
+                    w,
+                    "t_ms,dt_ms,wall_ms,active,veh_type,cam_ptr,sec_x,sec_y,step_dist,v_fwd,v_right,yaw_rate,a_fwd_g,a_right_g,a_up_g,bump_g,impact_kick,look_deg,blend,out_yaw,out_pitch,out_roll,sx,sy,sz,cam_fx,cam_fy,cam_fz,veh_fx,veh_fy,veh_fz,note"
+                );
+                rt.trace_out = Some(w);
+                rt.trace_rows = 0;
+            }
+            let t = rt.physics.last_trace;
+            let t_ms = now.saturating_duration_since(rt.start).as_secs_f64() * 1000.0;
+            let rows = rt.trace_rows.wrapping_add(1);
+            rt.trace_rows = rows;
+            if let Some(w) = rt.trace_out.as_mut() {
+                let _ = writeln!(
+                    w,
+                    "{t_ms:.1},{:.2},{:.2},{},{},{:#x},{},{},{:.4},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{}",
+                    t.dt_ms,
+                    t.wall_ms,
+                    u8::from(active),
+                    veh.veh_type,
+                    cam as usize,
+                    veh_pose.sector[0],
+                    veh_pose.sector[1],
+                    t.step_dist,
+                    t.v_fwd,
+                    t.v_right,
+                    t.yaw_rate,
+                    t.a_fwd_g,
+                    t.a_right_g,
+                    t.a_up_g,
+                    t.bump_g,
+                    t.impact_kick,
+                    t.look_deg,
+                    t.blend,
+                    t.out_yaw_deg,
+                    t.out_pitch_deg,
+                    t.out_roll_deg,
+                    t.shift_x,
+                    t.shift_y,
+                    t.shift_z,
+                    fwd.x,
+                    fwd.y,
+                    fwd.z,
+                    veh_pose.fwd.x,
+                    veh_pose.fwd.y,
+                    veh_pose.fwd.z,
+                    t.note,
+                );
+                if rows.is_multiple_of(30) {
+                    let _ = w.flush();
+                }
+            }
+        } else if let Some(mut w) = rt.trace_out.take() {
+            let _ = w.flush();
+        }
+
+        let Some(off) = off else {
+            return;
+        };
+
+        if let Some((r2, f2, u2, p2)) = apply_offset(right, fwd, up, pos, off) {
+            let write_v3 = |off: usize, v: Vec3| {
+                let f = cam.add(off).cast::<f32>();
+                f.write_unaligned(v.x);
+                f.add(1).write_unaligned(v.y);
+                f.add(2).write_unaligned(v.z);
+            };
+            write_v3(game::CAM_RIGHT_AT, r2);
+            write_v3(game::CAM_FWD_AT, f2);
+            write_v3(game::CAM_UP_AT, u2);
+            write_v3(game::CAM_POS_AT, p2);
+        }
+
+        if cfg.debug_log
+            && rt
+                .last_log
+                .is_none_or(|prev| now.saturating_duration_since(prev).as_secs_f32() >= 1.0)
+        {
+            rt.last_log = Some(now);
+            log_line(&format!(
+                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg aim={}",
+                rt.physics.last_speed_mps,
+                rt.physics.last_slip_deg,
+                rt.physics.last_yaw_deg,
+                off.pitch_rad.to_degrees(),
+                off.roll_rad.to_degrees(),
+                aiming,
+            ));
+        }
+    }
+}
+
+fn init_thread(dir: PathBuf) {
+    let _ = LOG_PATH.set(dir.join("fp-drivecam.log"));
+    let ini = dir.join("fp-drivecam.ini");
+    let watcher = ConfigWatcher::new(ini.clone());
+    CONFIG_ENABLED.store(watcher.current.enabled, Ordering::Release);
+    let _ = RUNTIME.set(Mutex::new(Runtime {
+        config: watcher,
+        physics: DriveCamState::default(),
+        start: Instant::now(),
+        last_frame: None,
+        last_game_ms: None,
+        last_log: None,
+        trace_path: dir.join("fp-drivecam-trace.csv"),
+        trace_out: None,
+        trace_rows: 0,
+    }));
+    log_line(&format!("fp-drivecam: loaded (config: {})", ini.display()));
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let base = loop {
+        if let Some(b) = game::find_title_base() {
+            break b;
+        }
+        if Instant::now() >= deadline {
+            log_line("fp-drivecam: timed out waiting for build 1.0.2.1 image");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+
+    TITLE_BASE.store(base, Ordering::Release);
+    let site = base + game::CAM_FINALIZE_CALL_SITE;
+    let target = base + game::CAM_FINALIZE_CALL_TARGET;
+    match unsafe { hook::install_call_hook(site, target, &game::CAM_FINALIZE_CALL_BYTES, on_cam_finalize) } {
+        Ok(()) => log_line(&format!(
+            "fp-drivecam: hooked camFirstPerson::Finalize at {site:#x} (base {base:#x})"
+        )),
+        Err(e) => {
+            log_line(&format!("fp-drivecam: hook failed: {e}"));
+            return;
+        }
+    }
+
+    let can_act_slot = base + game::PROMPT_CAM_CYCLE_CAN_ACTIVATE_SLOT;
+    let can_act_orig = base + game::PROMPT_CAM_CYCLE_CAN_ACTIVATE_ORIG;
+    let label_slot = base + game::PROMPT_CAM_CYCLE_UPDATE_LABEL_SLOT;
+    let label_orig = base + game::PROMPT_CAM_CYCLE_UPDATE_LABEL_ORIG;
+    let cycle_site = base + game::VIEW_STATE_CYCLE_CHECK_SITE;
+    let cycle_target = base + game::VIEW_STATE_CYCLE_CHECK_TARGET;
+    unsafe {
+        ORIG_CAM_CYCLE_CAN_ACTIVATE.store(can_act_orig, Ordering::Release);
+        ORIG_CAM_CYCLE_UPDATE_LABEL.store(label_orig, Ordering::Release);
+        let r1 = hook::install_vtable_hook(can_act_slot, can_act_orig, on_cam_cycle_can_activate as *const () as usize);
+        let r2 = hook::install_vtable_hook(label_slot, label_orig, on_cam_cycle_update_label as *const () as usize);
+        let r3 = hook::install_call_hook(
+            cycle_site,
+            cycle_target,
+            &game::VIEW_STATE_CYCLE_CHECK_BYTES,
+            on_view_state_cycle_check,
+        );
+        match (r1, r2, r3) {
+            (Ok(_), Ok(_), Ok(())) => log_line("fp-drivecam: 1P vehicle toggle prompt enabled (1/2 Standard, 2/2 DriveCam)"),
+            (a, b, c) => log_line(&format!("fp-drivecam: 1P toggle prompt partial/failed: can_act={a:?} label={b:?} cycle={c:?}")),
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn DllMain(hmodule: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
+    if reason == DLL_PROCESS_ATTACH {
+        unsafe { DisableThreadLibraryCalls(hmodule) };
+        let dir = module_dir(hmodule);
+        let _ = std::thread::Builder::new()
+            .name("fp-drivecam-init".to_owned())
+            .spawn(move || init_thread(dir));
+    }
+    TRUE
+}
