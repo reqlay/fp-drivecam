@@ -176,7 +176,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
         return;
     }
 
-    let Some(veh) = (unsafe { game::active_ground_vehicle(base) }) else {
+    let Some(veh) = (unsafe { game::active_vehicle(base) }) else {
         rt.physics.reset();
         rt.last_frame = None;
         rt.last_game_ms = None;
@@ -254,7 +254,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
                 let mut w = BufWriter::new(f);
                 let _ = writeln!(
                     w,
-                    "t_ms,dt_ms,wall_ms,active,veh_type,cam_ptr,sec_x,sec_y,step_dist,v_fwd,v_right,yaw_rate,a_fwd_g,a_right_g,a_up_g,bump_g,impact_kick,look_deg,blend,out_yaw,out_pitch,out_roll,sx,sy,sz,cam_fx,cam_fy,cam_fz,veh_fx,veh_fy,veh_fz,note"
+                    "t_ms,dt_ms,wall_ms,active,veh_type,cam_ptr,sec_x,sec_y,step_dist,v_fwd,v_right,yaw_rate,a_fwd_g,a_right_g,a_up_g,bump_g,impact_kick,look_deg,blend,out_yaw,out_pitch,out_roll,sx,sy,sz,cam_fx,cam_fy,cam_fz,veh_fx,veh_fy,veh_fz,cam_rz,veh_rz,note"
                 );
                 rt.trace_out = Some(w);
                 rt.trace_rows = 0;
@@ -266,7 +266,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             if let Some(w) = rt.trace_out.as_mut() {
                 let _ = writeln!(
                     w,
-                    "{t_ms:.1},{:.2},{:.2},{},{},{:#x},{},{},{:.4},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{}",
+                    "{t_ms:.1},{:.2},{:.2},{},{},{:#x},{},{},{:.4},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{}",
                     t.dt_ms,
                     t.wall_ms,
                     u8::from(active),
@@ -297,6 +297,8 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
                     veh_pose.fwd.x,
                     veh_pose.fwd.y,
                     veh_pose.fwd.z,
+                    right.z,
+                    veh_pose.right.z,
                     t.note,
                 );
                 if rows.is_multiple_of(30) {
@@ -314,13 +316,21 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
         {
             rt.last_log = Some(now);
             let (pitch_deg, roll_deg) = off.map_or((0.0, 0.0), |o| (o.pitch_rad.to_degrees(), o.roll_rad.to_degrees()));
+            let vpitch = veh_pose.fwd.z.clamp(-1.0, 1.0).asin().to_degrees();
+            let cpitch = fwd.z.clamp(-1.0, 1.0).asin().to_degrees();
+            let vroll = (-veh_pose.right.z).clamp(-1.0, 1.0).asin().to_degrees();
+            let croll = (-right.z).clamp(-1.0, 1.0).asin().to_degrees();
             log_line(&format!(
-                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg blend={:.2} aim={} zx={:.3} class={:?} vtype={}",
+                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg vp={:+.1} cp={:+.1} vr={:+.1} cr={:+.1} blend={:.2} aim={} zx={:.3} class={:?} vtype={}",
                 rt.physics.last_speed_mps,
                 rt.physics.last_slip_deg,
                 rt.physics.last_yaw_deg,
                 pitch_deg,
                 roll_deg,
+                vpitch,
+                cpitch,
+                vroll,
+                croll,
                 rt.physics.last_trace.blend,
                 aiming,
                 zoom_x,

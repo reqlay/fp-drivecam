@@ -3,9 +3,10 @@
 First-person driving camera dynamics for build `1.0.2.1`.
 
 - Look-ahead and drift slip tracking
-- Braking, acceleration, cornering, road bump, and 360-degree impact head movement
+- Braking, acceleration, cornering, road bump, 360-degree impact, and jump/wave-landing head movement
 - Bike horizon leveling, cornering lean, and motorbike wheelie side-peek
 - Quad inward cornering lean and unstrapped suspension head movement
+- Watercraft wave horizon leveling, turn look-ahead, and carve lean
 - In-game first-person camera-cycle toggle
 - Live-reloaded `fp-drivecam.ini`
 
@@ -18,7 +19,7 @@ First-person driving camera dynamics for build `1.0.2.1`.
 
 Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_drivecam.asi` for an ASI loader.
 
-`fp-drivecam.ini` is generated beside the DLL on first launch and reloads within 0.5 s when edited.
+`fp-drivecam.ini` is generated beside the DLL on first launch, automatically adds new keys on update, and reloads within 0.5 s when edited.
 
 ## Toggle
 

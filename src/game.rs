@@ -70,11 +70,13 @@ const ENTITY_TYPE_PED: u8 = 3;
 const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
-// eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle
+// eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle, 9 boat/jetski, 10 kayak
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
 const VEH_TYPE_QUAD: u32 = 2;
 const VEH_TYPE_BIKE: u32 = 7;
 const VEH_TYPE_BICYCLE: u32 = 8;
+const VEH_TYPE_BOAT: u32 = 9;
+const VEH_TYPE_KAYAK: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VehicleClass {
@@ -82,6 +84,7 @@ pub enum VehicleClass {
     Motorbike,
     Bicycle,
     Quad,
+    Watercraft,
 }
 
 impl VehicleClass {
@@ -91,6 +94,14 @@ impl VehicleClass {
 
     pub fn is_open_bars(self) -> bool {
         matches!(self, Self::Motorbike | Self::Bicycle | Self::Quad)
+    }
+
+    pub fn is_watercraft(self) -> bool {
+        matches!(self, Self::Watercraft)
+    }
+
+    pub fn uses_horizontal_freelook(self) -> bool {
+        !matches!(self, Self::Car)
     }
 }
 
@@ -204,7 +215,7 @@ pub unsafe fn game_time(base: usize) -> (u32, f32) {
 
 pub unsafe fn fp_vehicle_toggle_view_state(base: usize) -> Option<*mut u8> {
     unsafe {
-        if phone_active(base) || active_ground_vehicle(base).is_none() {
+        if phone_active(base) || active_vehicle(base).is_none() {
             return None;
         }
         let get_vs = std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
@@ -236,7 +247,7 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
     }
 }
 
-pub unsafe fn active_ground_vehicle(base: usize) -> Option<ActiveVehicle> {
+pub unsafe fn active_vehicle(base: usize) -> Option<ActiveVehicle> {
     unsafe {
         if !in_play(base) || !gameplay_dominant(base) {
             return None;
@@ -256,6 +267,7 @@ pub unsafe fn active_ground_vehicle(base: usize) -> Option<ActiveVehicle> {
             VEH_TYPE_QUAD => VehicleClass::Quad,
             VEH_TYPE_BIKE => VehicleClass::Motorbike,
             VEH_TYPE_BICYCLE => VehicleClass::Bicycle,
+            VEH_TYPE_BOAT | VEH_TYPE_KAYAK => VehicleClass::Watercraft,
             _ => VehicleClass::Car,
         };
         let armed = ped_is_armed(base, handle);
