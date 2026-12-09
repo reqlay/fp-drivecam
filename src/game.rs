@@ -43,7 +43,6 @@ pub const CAM_FWD_AT: usize = 0x30;
 pub const CAM_UP_AT: usize = 0x40;
 pub const CAM_POS_AT: usize = 0x50;
 pub const CAM_ZOOM_X_AT: usize = 0x1b20;
-pub const CAM_FOV_MULT_AT: usize = 0x4464;
 
 const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const UI_HUD_MGR: usize = 0x0999_abd8;
@@ -60,6 +59,9 @@ const PED_COMP_MAP: usize = 0x0abb_eed8;
 const PED_COMP_POOLS: usize = 0x0abb_eee8;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
+const PED_COMP_WEAPON: usize = 0x4b;
+const PED_WEAPON_HASH_OFF: u64 = 0x1714;
+const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
 
@@ -68,16 +70,36 @@ const ENTITY_TYPE_PED: u8 = 3;
 const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
-// eVehicleType: 1 plane, 5 heli, 6 blimp, 7 bike, 8 bicycle
+// eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
+const VEH_TYPE_QUAD: u32 = 2;
 const VEH_TYPE_BIKE: u32 = 7;
 const VEH_TYPE_BICYCLE: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleClass {
+    Car,
+    Motorbike,
+    Bicycle,
+    Quad,
+}
+
+impl VehicleClass {
+    pub fn is_two_wheeler(self) -> bool {
+        matches!(self, Self::Motorbike | Self::Bicycle)
+    }
+
+    pub fn is_open_bars(self) -> bool {
+        matches!(self, Self::Motorbike | Self::Bicycle | Self::Quad)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActiveVehicle {
     pub ptr: u64,
     pub veh_type: u32,
-    pub two_wheeler: bool,
+    pub class: VehicleClass,
+    pub armed: bool,
     pub pose: Pose,
 }
 
@@ -230,10 +252,18 @@ pub unsafe fn active_ground_vehicle(base: usize) -> Option<ActiveVehicle> {
             return None;
         }
         let pose = read_entity_pose(veh)?;
+        let class = match veh_type {
+            VEH_TYPE_QUAD => VehicleClass::Quad,
+            VEH_TYPE_BIKE => VehicleClass::Motorbike,
+            VEH_TYPE_BICYCLE => VehicleClass::Bicycle,
+            _ => VehicleClass::Car,
+        };
+        let armed = ped_is_armed(base, handle);
         Some(ActiveVehicle {
             ptr: veh,
             veh_type,
-            two_wheeler: matches!(veh_type, VEH_TYPE_BIKE | VEH_TYPE_BICYCLE),
+            class,
+            armed,
             pose,
         })
     }
@@ -295,7 +325,7 @@ unsafe fn phone_active(base: usize) -> bool {
     }
 }
 
-unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
+unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
     if (ped_handle & 0x003e_0000) != 0x0006_0000 {
         return None;
     }
@@ -320,7 +350,24 @@ unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> 
             return None;
         }
         let comp = pool_base.checked_add(u64::from(slot).checked_mul(elem_size)?)?;
-        ptr_ok(comp).then_some(comp)
+        ptr_ok(comp).then_some((comp, elem_size))
+    }
+}
+
+unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
+    unsafe { ped_comp_with_size(base, ped_handle, comp_id).map(|(c, _)| c) }
+}
+
+unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
+    unsafe {
+        let Some((comp, elem_size)) = ped_comp_with_size(base, ped_handle, PED_COMP_WEAPON) else {
+            return false;
+        };
+        if elem_size < PED_WEAPON_HASH_OFF + 4 {
+            return false;
+        }
+        let hash = ((comp + PED_WEAPON_HASH_OFF) as *const u32).read_unaligned();
+        hash != 0 && hash != WEAPON_UNARMED_HASH
     }
 }
 

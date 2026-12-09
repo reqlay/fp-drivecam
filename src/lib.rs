@@ -231,15 +231,15 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             return;
         }
 
-        let fov_mult = cam.add(game::CAM_FOV_MULT_AT).cast::<f32>().read_unaligned();
         let zoom_x = cam.add(game::CAM_ZOOM_X_AT).cast::<f32>().read_unaligned();
-        let aiming = (fov_mult.is_finite() && fov_mult < 0.96) || (zoom_x.is_finite() && zoom_x < 0.95);
+        let aiming = veh.armed || (0.05..0.95).contains(&zoom_x);
 
         let off = rt.physics.step(
             veh_ptr,
             veh_pose,
+            right,
             fwd,
-            veh.two_wheeler,
+            veh.class,
             aiming,
             active,
             dt_game,
@@ -307,6 +307,28 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             let _ = w.flush();
         }
 
+        if cfg.debug_log
+            && rt
+                .last_log
+                .is_none_or(|prev| now.saturating_duration_since(prev).as_secs_f32() >= 1.0)
+        {
+            rt.last_log = Some(now);
+            let (pitch_deg, roll_deg) = off.map_or((0.0, 0.0), |o| (o.pitch_rad.to_degrees(), o.roll_rad.to_degrees()));
+            log_line(&format!(
+                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg blend={:.2} aim={} zx={:.3} class={:?} vtype={}",
+                rt.physics.last_speed_mps,
+                rt.physics.last_slip_deg,
+                rt.physics.last_yaw_deg,
+                pitch_deg,
+                roll_deg,
+                rt.physics.last_trace.blend,
+                aiming,
+                zoom_x,
+                veh.class,
+                veh.veh_type,
+            ));
+        }
+
         let Some(off) = off else {
             return;
         };
@@ -322,23 +344,6 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             write_v3(game::CAM_FWD_AT, f2);
             write_v3(game::CAM_UP_AT, u2);
             write_v3(game::CAM_POS_AT, p2);
-        }
-
-        if cfg.debug_log
-            && rt
-                .last_log
-                .is_none_or(|prev| now.saturating_duration_since(prev).as_secs_f32() >= 1.0)
-        {
-            rt.last_log = Some(now);
-            log_line(&format!(
-                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg aim={}",
-                rt.physics.last_speed_mps,
-                rt.physics.last_slip_deg,
-                rt.physics.last_yaw_deg,
-                off.pitch_rad.to_degrees(),
-                off.roll_rad.to_degrees(),
-                aiming,
-            ));
         }
     }
 }

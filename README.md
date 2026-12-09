@@ -4,7 +4,8 @@ First-person driving camera dynamics for build `1.0.2.1`.
 
 - Look-ahead and drift slip tracking
 - Braking, acceleration, cornering, road bump, and 360-degree impact head movement
-- Bike wheelie/stoppie horizon leveling
+- Bike horizon leveling, cornering lean, and motorbike wheelie side-peek
+- Quad inward cornering lean and unstrapped suspension head movement
 - In-game first-person camera-cycle toggle
 - Live-reloaded `fp-drivecam.ini`
 
@@ -22,6 +23,10 @@ Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_
 ## Toggle
 
 While in a ground or water vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default). Camera movement fades out while aiming or free-looking; aircraft are excluded.
+
+## Known Issues
+
+- Bike horizon leveling and motorbike wheelie side-peek (14°–32°) trigger from world pitch, so riding a bike up steep hills or ramps can partially engage them.
 
 ## Build
 
