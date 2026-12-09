@@ -7,6 +7,7 @@ First-person driving camera dynamics for build `1.0.2.1`.
 - Bike horizon leveling, cornering lean, and motorbike wheelie side-peek
 - Quad inward cornering lean and unstrapped suspension head movement
 - Watercraft wave horizon leveling, turn look-ahead, and carve lean
+- Aircraft (planes and helicopters) G-load seat compression, 3D roll inertia, turn look-ahead, and helicopter horizon stabilization
 - In-game first-person camera-cycle toggle
 - Live-reloaded `fp-drivecam.ini`
 
@@ -23,7 +24,7 @@ Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_
 
 ## Toggle
 
-While in a ground or water vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default). Camera movement fades out while aiming or free-looking; aircraft are excluded.
+While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default). Camera movement fades out while aiming or free-looking; planes and helicopters can be toggled separately via `aircraft_enabled` in `fp-drivecam.ini`, and blimps are excluded.
 
 ## Known Issues
 

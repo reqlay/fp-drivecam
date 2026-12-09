@@ -22,6 +22,7 @@ static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 static CONFIG_ENABLED: AtomicBool = AtomicBool::new(true);
+static AIRCRAFT_ENABLED: AtomicBool = AtomicBool::new(true);
 static DRIVECAM_ACTIVE: AtomicBool = AtomicBool::new(true);
 static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
@@ -72,7 +73,7 @@ unsafe extern "C" fn on_cam_cycle_can_activate(
     };
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
-        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base) } {
+        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) } {
             unsafe {
                 let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
                 let saved = count_p.read_unaligned();
@@ -103,7 +104,7 @@ unsafe extern "C" fn on_cam_cycle_update_label(
     };
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
-        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base) } {
+        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) } {
             unsafe {
                 let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
                 let p0_p = vs.add(game::VIEW_STATE_PRESET_0_AT).cast::<u32>();
@@ -137,7 +138,7 @@ unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8) {
         return;
     }
     unsafe {
-        if game::fp_vehicle_toggle_view_state(base).is_none() {
+        if game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)).is_none() {
             return;
         }
         if game::cam_cycle_prompt_fired(base) {
@@ -166,6 +167,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
     let now = Instant::now();
     if rt.config.reload_if_changed(now, false) {
         CONFIG_ENABLED.store(rt.config.current.enabled, Ordering::Release);
+        AIRCRAFT_ENABLED.store(rt.config.current.aircraft_enabled, Ordering::Release);
         log_line(&format!("reloaded {}", rt.config.path().display()));
     }
     let cfg = rt.config.current;
@@ -176,7 +178,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
         return;
     }
 
-    let Some(veh) = (unsafe { game::active_vehicle(base) }) else {
+    let Some(veh) = (unsafe { game::active_vehicle(base, cfg.aircraft_enabled) }) else {
         rt.physics.reset();
         rt.last_frame = None;
         rt.last_game_ms = None;
@@ -363,6 +365,7 @@ fn init_thread(dir: PathBuf) {
     let ini = dir.join("fp-drivecam.ini");
     let watcher = ConfigWatcher::new(ini.clone());
     CONFIG_ENABLED.store(watcher.current.enabled, Ordering::Release);
+    AIRCRAFT_ENABLED.store(watcher.current.aircraft_enabled, Ordering::Release);
     let _ = RUNTIME.set(Mutex::new(Runtime {
         config: watcher,
         physics: DriveCamState::default(),

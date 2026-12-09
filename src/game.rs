@@ -71,8 +71,10 @@ const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
 // eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle, 9 boat/jetski, 10 kayak
-const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
+const VEH_TYPE_PLANE: u32 = 1;
 const VEH_TYPE_QUAD: u32 = 2;
+const VEH_TYPE_HELI: u32 = 5;
+const VEH_TYPE_BLIMP: u32 = 6;
 const VEH_TYPE_BIKE: u32 = 7;
 const VEH_TYPE_BICYCLE: u32 = 8;
 const VEH_TYPE_BOAT: u32 = 9;
@@ -85,6 +87,8 @@ pub enum VehicleClass {
     Bicycle,
     Quad,
     Watercraft,
+    Plane,
+    Helicopter,
 }
 
 impl VehicleClass {
@@ -100,8 +104,12 @@ impl VehicleClass {
         matches!(self, Self::Watercraft)
     }
 
+    pub fn is_aircraft(self) -> bool {
+        matches!(self, Self::Plane | Self::Helicopter)
+    }
+
     pub fn uses_horizontal_freelook(self) -> bool {
-        !matches!(self, Self::Car)
+        !matches!(self, Self::Car | Self::Plane)
     }
 }
 
@@ -213,9 +221,9 @@ pub unsafe fn game_time(base: usize) -> (u32, f32) {
     }
 }
 
-pub unsafe fn fp_vehicle_toggle_view_state(base: usize) -> Option<*mut u8> {
+pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) -> Option<*mut u8> {
     unsafe {
-        if phone_active(base) || active_vehicle(base).is_none() {
+        if phone_active(base) || active_vehicle(base, include_aircraft).is_none() {
             return None;
         }
         let get_vs = std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
@@ -247,7 +255,7 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
     }
 }
 
-pub unsafe fn active_vehicle(base: usize) -> Option<ActiveVehicle> {
+pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<ActiveVehicle> {
     unsafe {
         if !in_play(base) || !gameplay_dominant(base) {
             return None;
@@ -259,17 +267,17 @@ pub unsafe fn active_vehicle(base: usize) -> Option<ActiveVehicle> {
         let handle = ((player + 0x9c) as *const u32).read_unaligned();
         let veh = vehicle_ped_is_in(base, handle)?;
         let veh_type = vehicle_type(veh).unwrap_or(0);
-        if is_aircraft_type(veh_type) {
-            return None;
-        }
-        let pose = read_entity_pose(veh)?;
         let class = match veh_type {
+            VEH_TYPE_PLANE if include_aircraft => VehicleClass::Plane,
+            VEH_TYPE_HELI if include_aircraft => VehicleClass::Helicopter,
+            VEH_TYPE_PLANE | VEH_TYPE_HELI | VEH_TYPE_BLIMP => return None,
             VEH_TYPE_QUAD => VehicleClass::Quad,
             VEH_TYPE_BIKE => VehicleClass::Motorbike,
             VEH_TYPE_BICYCLE => VehicleClass::Bicycle,
             VEH_TYPE_BOAT | VEH_TYPE_KAYAK => VehicleClass::Watercraft,
             _ => VehicleClass::Car,
         };
+        let pose = read_entity_pose(veh)?;
         let armed = ped_is_armed(base, handle);
         Some(ActiveVehicle {
             ptr: veh,
@@ -405,10 +413,6 @@ unsafe fn vehicle_ped_is_in(base: usize, ped_handle: u32) -> Option<u64> {
         }
         None
     }
-}
-
-fn is_aircraft_type(veh_type: u32) -> bool {
-    veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
 }
 
 unsafe fn vehicle_type(veh: u64) -> Option<u32> {
