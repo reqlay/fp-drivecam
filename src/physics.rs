@@ -794,9 +794,7 @@ impl DriveCamState {
                     if rel_pitch_deg < 14.0 {
                         if veh_lean_deg > 8.0 {
                             self.bike_peek_side = 1.0;
-                        } else if veh_lean_deg < -8.0 {
-                            self.bike_peek_side = -1.0;
-                        } else if rel_pitch_deg < 6.0 && veh_lean_deg.abs() < 4.0 {
+                        } else if veh_lean_deg < -8.0 || (rel_pitch_deg < 6.0 && veh_lean_deg.abs() < 4.0) {
                             self.bike_peek_side = -1.0;
                         }
                     }
@@ -2122,7 +2120,7 @@ mod tests {
         let (mut jx, mut jy, mut jz) = (0.0f64, 0.0f64, 300.0f64);
         let (mut jvx, mut jvz) = (0.0f64, 0.0f64);
         for i in 0..45 {
-            if i >= 15 && i < 25 {
+            if (15..25).contains(&i) {
                 jvx += 35.0 * dt as f64;
                 jvz += 40.0 * dt as f64;
             }
@@ -2291,11 +2289,11 @@ mod tests {
         for _ in 0..120 {
             v = (v - 1.0 * GRAVITY as f64 * dt as f64).max(0.0);
             y += v * dt as f64;
-            if let Some(o) = st.step(50, pose_at(y), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), VehicleClass::Car, false, true, dt, dt, &cfg) {
-                if v < 0.8 {
-                    max_rebound_pitch = max_rebound_pitch.max(o.pitch_rad.to_degrees());
-                    min_rebound_sy = min_rebound_sy.min(o.shift_local.y);
-                }
+            if let Some(o) = st.step(50, pose_at(y), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), VehicleClass::Car, false, true, dt, dt, &cfg)
+                && v < 0.8
+            {
+                max_rebound_pitch = max_rebound_pitch.max(o.pitch_rad.to_degrees());
+                min_rebound_sy = min_rebound_sy.min(o.shift_local.y);
             }
         }
         assert!(max_rebound_pitch > 0.6, "hard brake-to-stop should rebound pitch upward, got {max_rebound_pitch:.2}");
@@ -2364,19 +2362,19 @@ mod tests {
                 pos: [x, y, 0.0],
                 sector: [0, 0],
             };
-            if let Some(o) = st.step(60, pose, right, fwd, VehicleClass::Car, false, true, dt, dt, &cfg) {
-                if i > 10 {
-                    assert_eq!(
-                        st.last_trace.impact_kick, 0.0,
-                        "swerve frame {i} should not fire a side-impact kick, got {:.2}",
-                        st.last_trace.impact_kick
-                    );
-                    assert!(
-                        o.shift_local.x.abs() <= cfg.max_pos_offset_m + 1e-4,
-                        "swerve frame {i} shift_x {:.4} exceeded max_pos_offset_m",
-                        o.shift_local.x
-                    );
-                }
+            if let Some(o) = st.step(60, pose, right, fwd, VehicleClass::Car, false, true, dt, dt, &cfg)
+                && i > 10
+            {
+                assert_eq!(
+                    st.last_trace.impact_kick, 0.0,
+                    "swerve frame {i} should not fire a side-impact kick, got {:.2}",
+                    st.last_trace.impact_kick
+                );
+                assert!(
+                    o.shift_local.x.abs() <= cfg.max_pos_offset_m + 1e-4,
+                    "swerve frame {i} shift_x {:.4} exceeded max_pos_offset_m",
+                    o.shift_local.x
+                );
             }
         }
     }

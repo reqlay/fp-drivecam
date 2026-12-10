@@ -185,10 +185,9 @@ pub fn find_title_base() -> Option<usize> {
             && mbi.BaseAddress == mbi.AllocationBase
             && mbi.RegionSize >= 0x1000
             && is_readable_protect(mbi.Protect)
+            && is_build_1_0_2_1_at(base)
         {
-            if is_build_1_0_2_1_at(base) {
-                return Some(base);
-            }
+            return Some(base);
         }
         addr = match base.checked_add(mbi.RegionSize) {
             Some(next) if next > addr => next,

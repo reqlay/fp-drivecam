@@ -76,16 +76,17 @@ unsafe extern "C" fn on_cam_cycle_can_activate(
         )
     };
     let base = TITLE_BASE.load(Ordering::Acquire);
-    if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
-        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) } {
-            unsafe {
-                let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
-                let saved = count_p.read_unaligned();
-                count_p.write_unaligned(2);
-                let res = orig(prompt, a2, a3, a4);
-                count_p.write_unaligned(saved);
-                return res;
-            }
+    if base != 0
+        && CONFIG_ENABLED.load(Ordering::Acquire)
+        && let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) }
+    {
+        unsafe {
+            let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
+            let saved = count_p.read_unaligned();
+            count_p.write_unaligned(2);
+            let res = orig(prompt, a2, a3, a4);
+            count_p.write_unaligned(saved);
+            return res;
         }
     }
     unsafe { orig(prompt, a2, a3, a4) }
@@ -107,30 +108,31 @@ unsafe extern "C" fn on_cam_cycle_update_label(
         )
     };
     let base = TITLE_BASE.load(Ordering::Acquire);
-    if base != 0 && CONFIG_ENABLED.load(Ordering::Acquire) {
-        if let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) } {
-            unsafe {
-                let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
-                let p0_p = vs.add(game::VIEW_STATE_PRESET_0_AT).cast::<u32>();
-                let p1_p = vs.add(game::VIEW_STATE_PRESET_1_AT).cast::<u32>();
-                let idx_p = vs.add(game::VIEW_STATE_ACTIVE_IDX_AT).cast::<u32>();
-                let saved = (
-                    count_p.read_unaligned(),
-                    p0_p.read_unaligned(),
-                    p1_p.read_unaligned(),
-                    idx_p.read_unaligned(),
-                );
-                count_p.write_unaligned(2);
-                p0_p.write_unaligned(1);
-                p1_p.write_unaligned(1);
-                idx_p.write_unaligned(u32::from(DRIVECAM_ACTIVE.load(Ordering::Acquire)));
-                orig(prompt, out, ctx, a4);
-                count_p.write_unaligned(saved.0);
-                p0_p.write_unaligned(saved.1);
-                p1_p.write_unaligned(saved.2);
-                idx_p.write_unaligned(saved.3);
-                return;
-            }
+    if base != 0
+        && CONFIG_ENABLED.load(Ordering::Acquire)
+        && let Some(vs) = unsafe { game::fp_vehicle_toggle_view_state(base, AIRCRAFT_ENABLED.load(Ordering::Acquire)) }
+    {
+        unsafe {
+            let count_p = vs.add(game::VIEW_STATE_PRESET_COUNT_AT).cast::<u32>();
+            let p0_p = vs.add(game::VIEW_STATE_PRESET_0_AT).cast::<u32>();
+            let p1_p = vs.add(game::VIEW_STATE_PRESET_1_AT).cast::<u32>();
+            let idx_p = vs.add(game::VIEW_STATE_ACTIVE_IDX_AT).cast::<u32>();
+            let saved = (
+                count_p.read_unaligned(),
+                p0_p.read_unaligned(),
+                p1_p.read_unaligned(),
+                idx_p.read_unaligned(),
+            );
+            count_p.write_unaligned(2);
+            p0_p.write_unaligned(1);
+            p1_p.write_unaligned(1);
+            idx_p.write_unaligned(u32::from(DRIVECAM_ACTIVE.load(Ordering::Acquire)));
+            orig(prompt, out, ctx, a4);
+            count_p.write_unaligned(saved.0);
+            p0_p.write_unaligned(saved.1);
+            p1_p.write_unaligned(saved.2);
+            idx_p.write_unaligned(saved.3);
+            return;
         }
     }
     unsafe { orig(prompt, out, ctx, a4) }
@@ -444,6 +446,7 @@ fn init_thread(dir: PathBuf) {
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn DllMain(hmodule: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
         unsafe { DisableThreadLibraryCalls(hmodule) };

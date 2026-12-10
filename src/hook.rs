@@ -18,7 +18,7 @@ fn alloc_near(near: usize) -> Option<*mut u8> {
         let delta = step * GRANULARITY;
         for cand in [base.checked_sub(delta), base.checked_add(delta)] {
             let Some(addr) = cand else { continue };
-            if addr < 0x1000_0000 || addr >= 0x0000_7fff_f000_0000 {
+            if !(0x1000_0000..0x0000_7fff_f000_0000).contains(&addr) {
                 continue;
             }
             let p = unsafe { VirtualAlloc(addr as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
