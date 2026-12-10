@@ -298,6 +298,7 @@ pub struct DriveCamState {
     lean_roll: Spring1D,
     bike_peek_side: f32,
     bike_peek_scale: f32,
+    ground_pitch_deg: Option<f32>,
     roll: Spring1D,
     shift_x: Spring1D,
     shift_y: Spring1D,
@@ -346,6 +347,7 @@ impl Default for DriveCamState {
             lean_roll: Spring1D::default(),
             bike_peek_side: -1.0,
             bike_peek_scale: 1.0,
+            ground_pitch_deg: None,
             roll: Spring1D::default(),
             shift_x: Spring1D::default(),
             shift_y: Spring1D::default(),
@@ -397,6 +399,7 @@ impl DriveCamState {
         self.bike_peek_sy.reset();
         self.lean_roll.reset();
         self.bike_peek_side = -1.0;
+        self.ground_pitch_deg = None;
         self.roll.reset();
         self.shift_x.reset();
         self.shift_y.reset();
@@ -756,7 +759,19 @@ impl DriveCamState {
                 // world-vertical proper load stays ~1 g even during steep wheelies and drops to ~0 g in jumps
                 let grounded = smoothstep(0.25, 0.65, self.accel_filt.z / GRAVITY + 1.0);
                 let slope_weight = smoothstep(1.5, 4.0, v_fwd.abs()) * travel_align * grounded;
-                let rel_pitch_deg = veh_pitch_deg - travel_pitch_deg * slope_weight;
+                // Below riding speed the last known ground slope replaces travel slope, so a bike parked on a hill is not a wheelie
+                // The slope follows the bike's own pitch only while it is stopped and steady, which excludes wheelie launches
+                let parked = (1.0 - smoothstep(0.3, 1.0, planar_speed))
+                    * grounded
+                    * (1.0 - smoothstep(0.10, 0.25, self.pitch_rate_filt.abs()));
+                let ground_alpha = 1.0 - (-dt / 0.3).exp();
+                let mut ground_pitch_deg = self.ground_pitch_deg.unwrap_or(veh_pitch_deg);
+                ground_pitch_deg += (travel_pitch_deg - ground_pitch_deg) * ground_alpha * slope_weight;
+                ground_pitch_deg += (veh_pitch_deg - ground_pitch_deg) * ground_alpha * parked;
+                self.ground_pitch_deg = Some(ground_pitch_deg);
+                let rel_pitch_deg = veh_pitch_deg
+                    - travel_pitch_deg * slope_weight
+                    - ground_pitch_deg * (grounded - slope_weight);
 
                 let excess = (rel_pitch_deg.abs() - cfg.bike_horizon_deadzone_deg).max(0.0)
                     * rel_pitch_deg.signum();
@@ -1363,6 +1378,84 @@ mod tests {
         assert!((0.70..=0.76).contains(&dirt), "slim dirtbike peek scale should be ~0.73, got {dirt:.2}");
         assert!((0.93..=0.98).contains(&sport), "wide faired sportbike peek scale should be ~0.96, got {sport:.2}");
         assert!((0.99..=1.00).contains(&wide), "cruiser/wide bike peek scale should be 1.00, got {wide:.2}");
+    }
+
+    #[test]
+    fn bike_parked_or_stopping_on_slope_does_not_read_as_wheelie() {
+        let cfg = DriveCamConfig::default();
+        let dt = 0.025;
+        let slope_pose = |dist: f64, pitch_deg: f32| {
+            let (s, c) = pitch_deg.to_radians().sin_cos();
+            Pose {
+                right: Vec3::new(1.0, 0.0, 0.0),
+                fwd: Vec3::new(0.0, c, s),
+                up: Vec3::new(0.0, -s, c),
+                pos: [0.0, dist * c as f64, dist * s as f64],
+                sector: [0, 0],
+            }
+        };
+
+        // Spawned parked on a 15 deg slope
+        let mut st = DriveCamState::default();
+        let mut last = None;
+        for _ in 0..80 {
+            let p = slope_pose(0.0, 15.0);
+            last = st.step(0x9000_0000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+        }
+        let parked = last.unwrap_or_default();
+        assert!(
+            parked.pitch_rad.to_degrees().abs() < 0.3 && parked.shift_local.x.abs() < 0.005,
+            "bike parked on 15 deg slope should not counter-pitch ({:.2}) or peek ({:.4})",
+            parked.pitch_rad.to_degrees(),
+            parked.shift_local.x
+        );
+
+        // Climbing the slope, braking to a stop, then standing still (brake pitch off to isolate the horizon term)
+        let cfg_no_brake = DriveCamConfig {
+            brake_accel_pitch_deg_per_g: 0.0,
+            brake_stop_rebound: 0.0,
+            ..cfg
+        };
+        let mut st = DriveCamState::default();
+        let (mut dist, mut v) = (0.0f64, 10.0f64);
+        let mut max_pitch = 0.0f32;
+        let mut max_peek = 0.0f32;
+        for i in 0..200 {
+            if i >= 40 {
+                v = (v - 5.0 * dt as f64).max(0.0);
+            }
+            dist += v * dt as f64;
+            let p = slope_pose(dist, 15.0);
+            let off = st.step(0x9000_1000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg_no_brake);
+            if i >= 30 {
+                let off = off.unwrap_or_default();
+                max_pitch = max_pitch.max(off.pitch_rad.to_degrees().abs());
+                max_peek = max_peek.max(off.shift_local.x.abs());
+            }
+        }
+        assert!(
+            max_pitch < 0.5 && max_peek < 0.005,
+            "stopping on 15 deg slope should not counter-pitch ({max_pitch:.2}) or peek ({max_peek:.4})"
+        );
+
+        // Wheelie launch from a standstill on flat ground still counter-pitches
+        let mut st = DriveCamState::default();
+        let (mut dist, mut v) = (0.0f64, 0.0f64);
+        let mut last = None;
+        for i in 0..80 {
+            let pitch = if i < 40 { 0.0 } else { (35.0 * (i - 40) as f32 / 12.0).min(35.0) };
+            if i >= 40 {
+                v += 4.0 * dt as f64;
+            }
+            dist += v * dt as f64;
+            let p = Pose { pos: [0.0, dist, 0.0], ..slope_pose(0.0, pitch) };
+            last = st.step(0x9000_2000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+        }
+        let launch = last.expect("wheelie launch offset").pitch_rad.to_degrees();
+        assert!(
+            (-23.0..=-18.0).contains(&launch),
+            "standing wheelie launch should counter-pitch ~-21 deg, got {launch:.2}"
+        );
     }
 
     #[test]

@@ -26,10 +26,6 @@ Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_
 
 While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default). Camera movement fades out while aiming or free-looking; planes and helicopters can be toggled separately via `aircraft_enabled` in `fp-drivecam.ini`, and blimps are excluded.
 
-## Known Issues
-
-- Bike horizon leveling and motorbike wheelie side-peek use travel direction to separate hills from wheelies, so parking a bike on a steep slope still reads as nose-up pitch.
-
 ## Build
 
 ```sh
