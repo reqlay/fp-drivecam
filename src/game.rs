@@ -1,3 +1,6 @@
+// Copyright (c) 2026 reqlay
+// SPDX-License-Identifier: MIT
+
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
     PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
@@ -70,6 +73,18 @@ const ENTITY_TYPE_PED: u8 = 3;
 const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
+// CVehicle -> phInst (+0x38) -> phArchetype (+0x08) -> phBoundComposite (+0x20, type 6)
+const VEH_PH_INST_OFF: u64 = 0x38;
+const PH_INST_ARCH_OFF: u64 = 0x08;
+const PH_ARCH_BOUND_OFF: u64 = 0x20;
+const PH_BOUND_TYPE_OFF: u64 = 0x10;
+const PH_BOUND_GEOMETRY_TYPE: u8 = 4;
+const PH_BOUND_COMPOSITE_TYPE: u8 = 6;
+const PH_BOUND_MAX_OFF: u64 = 0x20;
+const PH_BOUND_MIN_OFF: u64 = 0x30;
+const PH_COMP_BOUNDS_OFF: u64 = 0x70;
+const PH_COMP_MAX_BOUNDS_OFF: u64 = 0x98;
+const PH_COMP_NUM_BOUNDS_OFF: u64 = 0x9a;
 // eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle, 9 boat/jetski, 10 kayak
 const VEH_TYPE_PLANE: u32 = 1;
 const VEH_TYPE_QUAD: u32 = 2;
@@ -119,6 +134,7 @@ pub struct ActiveVehicle {
     pub veh_type: u32,
     pub class: VehicleClass,
     pub armed: bool,
+    pub bike_peek_scale: f32,
     pub pose: Pose,
 }
 
@@ -279,11 +295,17 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
         };
         let pose = read_entity_pose(veh)?;
         let armed = ped_is_armed(base, handle);
+        let bike_peek_scale = if class == VehicleClass::Motorbike {
+            bike_peek_scale(veh)
+        } else {
+            1.0
+        };
         Some(ActiveVehicle {
             ptr: veh,
             veh_type,
             class,
             armed,
+            bike_peek_scale,
             pose,
         })
     }
@@ -459,5 +481,82 @@ pub unsafe fn read_entity_pose(entity: u64) -> Option<Pose> {
             ],
             sector: [sec_x, sec_y],
         })
+    }
+}
+
+unsafe fn bike_chassis_half_width(bound: u64) -> Option<f32> {
+    unsafe {
+        let max_bounds = ((bound + PH_COMP_MAX_BOUNDS_OFF) as *const u16).read_unaligned();
+        let num_bounds = ((bound + PH_COMP_NUM_BOUNDS_OFF) as *const u16).read_unaligned();
+        if num_bounds == 0 || num_bounds > max_bounds || num_bounds > 128 {
+            return None;
+        }
+        let arr = ((bound + PH_COMP_BOUNDS_OFF) as *const u64).read_unaligned();
+        if !ptr_ok(arr) {
+            return None;
+        }
+        let mut best_len = 0.0f32;
+        let mut best_half_w = None;
+        for i in 0..u64::from(num_bounds) {
+            let child = ((arr + i * 8) as *const u64).read_unaligned();
+            if !ptr_ok(child) {
+                continue;
+            }
+            if ((child + PH_BOUND_TYPE_OFF) as *const u8).read() != PH_BOUND_GEOMETRY_TYPE {
+                continue;
+            }
+            let hi = read_vec3(child + PH_BOUND_MAX_OFF);
+            let lo = read_vec3(child + PH_BOUND_MIN_OFF);
+            if !hi.is_finite() || !lo.is_finite() {
+                continue;
+            }
+            let half_w = (hi.x - lo.x) * 0.5;
+            let len = hi.y - lo.y;
+            let height = hi.z - lo.z;
+            // Static main chassis child spans across the bike's origin and excludes the steerable fork/bars
+            if lo.y < -0.15
+                && hi.y > 0.30
+                && height >= 0.35
+                && (lo.x + hi.x).abs() < 0.15
+                && (0.12..=0.65).contains(&half_w)
+                && len > best_len
+            {
+                best_len = len;
+                best_half_w = Some(half_w);
+            }
+        }
+        best_half_w
+    }
+}
+
+/// Reads the motorbike's main chassis collision child (excluding handlebars and
+/// visual mirrors) and returns a wheelie side-peek scale.
+unsafe fn bike_peek_scale(veh: u64) -> f32 {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    static CACHED_BOUND: AtomicU64 = AtomicU64::new(0);
+    static CACHED_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+    unsafe {
+        let inst = ((veh + VEH_PH_INST_OFF) as *const u64).read_unaligned();
+        if !ptr_ok(inst) {
+            return 1.0;
+        }
+        let arch = ((inst + PH_INST_ARCH_OFF) as *const u64).read_unaligned();
+        if !ptr_ok(arch) {
+            return 1.0;
+        }
+        let bound = ((arch + PH_ARCH_BOUND_OFF) as *const u64).read_unaligned();
+        if !ptr_ok(bound) || ((bound + PH_BOUND_TYPE_OFF) as *const u8).read() != PH_BOUND_COMPOSITE_TYPE {
+            return 1.0;
+        }
+        // Key the cache on the composite bound pointer rather than veh so vehicle pool-slot reuse does not serve a stale scale
+        if CACHED_BOUND.load(Ordering::Acquire) == bound {
+            return f32::from_bits(CACHED_SCALE.load(Ordering::Relaxed));
+        }
+        let scale = bike_chassis_half_width(bound)
+            .map_or(1.0, crate::physics::bike_peek_scale_from_chassis_width);
+        CACHED_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+        CACHED_BOUND.store(bound, Ordering::Release);
+        scale
     }
 }

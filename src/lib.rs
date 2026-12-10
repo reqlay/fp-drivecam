@@ -1,3 +1,6 @@
+// Copyright (c) 2026 reqlay
+// SPDX-License-Identifier: MIT
+
 mod config;
 mod game;
 mod hook;
@@ -236,6 +239,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
         let zoom_x = cam.add(game::CAM_ZOOM_X_AT).cast::<f32>().read_unaligned();
         let aiming = veh.armed || (0.05..0.95).contains(&zoom_x);
 
+        rt.physics.set_bike_peek_scale(veh.bike_peek_scale);
         let off = rt.physics.step(
             veh_ptr,
             veh_pose,
@@ -323,7 +327,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             let vroll = (-veh_pose.right.z).clamp(-1.0, 1.0).asin().to_degrees();
             let croll = (-right.z).clamp(-1.0, 1.0).asin().to_degrees();
             log_line(&format!(
-                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg vp={:+.1} cp={:+.1} vr={:+.1} cr={:+.1} blend={:.2} aim={} zx={:.3} class={:?} vtype={}",
+                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg vp={:+.1} cp={:+.1} vr={:+.1} cr={:+.1} blend={:.2} aim={} zx={:.3} class={:?} vtype={} peek_scale={:.2}",
                 rt.physics.last_speed_mps,
                 rt.physics.last_slip_deg,
                 rt.physics.last_yaw_deg,
@@ -338,6 +342,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
                 zoom_x,
                 veh.class,
                 veh.veh_type,
+                veh.bike_peek_scale,
             ));
         }
 

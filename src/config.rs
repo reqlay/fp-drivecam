@@ -1,3 +1,6 @@
+// Copyright (c) 2026 reqlay
+// SPDX-License-Identifier: MIT
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,9 +16,11 @@ pub struct DriveCamConfig {
     pub full_speed_mps: f32,
     pub brake_accel_pitch_deg_per_g: f32,
     pub brake_accel_shift_m_per_g: f32,
+    pub brake_stop_rebound: f32,
     pub lateral_roll_deg_per_g: f32,
     pub lateral_shift_m_per_g: f32,
     pub terrain_pitch_scale: f32,
+    pub camber_roll_level: f32,
     pub bump_shift_m_per_g: f32,
     pub impact_pitch_deg: f32,
     pub impact_front_shift_m: f32,
@@ -53,6 +58,7 @@ pub struct DriveCamConfig {
     pub aircraft_g_sink_m_per_g: f32,
     pub aircraft_look_strength: f32,
     pub aircraft_roll_inertia: f32,
+    pub plane_horizon_level: f32,
     pub heli_horizon_level: f32,
     pub debug_log: bool,
     pub trace_csv: bool,
@@ -69,9 +75,11 @@ impl Default for DriveCamConfig {
             full_speed_mps: 11.0,
             brake_accel_pitch_deg_per_g: 1.5,
             brake_accel_shift_m_per_g: 0.018,
-            lateral_roll_deg_per_g: 0.8,
+            brake_stop_rebound: 0.5,
+            lateral_roll_deg_per_g: -0.5,
             lateral_shift_m_per_g: 0.020,
-            terrain_pitch_scale: 0.16,
+            terrain_pitch_scale: 0.0,
+            camber_roll_level: 0.25,
             bump_shift_m_per_g: 0.010,
             impact_pitch_deg: 3.5,
             impact_front_shift_m: 0.060,
@@ -109,6 +117,7 @@ impl Default for DriveCamConfig {
             aircraft_g_sink_m_per_g: 0.015,
             aircraft_look_strength: 0.60,
             aircraft_roll_inertia: 0.60,
+            plane_horizon_level: 0.16,
             heli_horizon_level: 0.20,
             debug_log: false,
             trace_csv: false,
@@ -143,9 +152,11 @@ impl DriveCamConfig {
                 "full_speed_mps" => if let Some(n) = parse_f32(1.0, 40.0) { cfg.full_speed_mps = n; },
                 "brake_accel_pitch_deg_per_g" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.brake_accel_pitch_deg_per_g = n; },
                 "brake_accel_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.brake_accel_shift_m_per_g = n; },
+                "brake_stop_rebound" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.brake_stop_rebound = n; },
                 "lateral_roll_deg_per_g" => if let Some(n) = parse_f32(-10.0, 10.0) { cfg.lateral_roll_deg_per_g = n; },
                 "lateral_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.lateral_shift_m_per_g = n; },
                 "terrain_pitch_scale" => if let Some(n) = parse_f32(-0.5, 0.5) { cfg.terrain_pitch_scale = n; },
+                "camber_roll_level" => if let Some(n) = parse_f32(0.0, 0.6) { cfg.camber_roll_level = n; },
                 "bump_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.05) { cfg.bump_shift_m_per_g = n; },
                 "impact_pitch_deg" => if let Some(n) = parse_f32(0.0, 15.0) { cfg.impact_pitch_deg = n; },
                 "impact_front_shift_m" => if let Some(n) = parse_f32(0.0, 0.12) { cfg.impact_front_shift_m = n; },
@@ -188,6 +199,7 @@ impl DriveCamConfig {
                 "aircraft_g_sink_m_per_g" => if let Some(n) = parse_f32(0.0, 0.05) { cfg.aircraft_g_sink_m_per_g = n; },
                 "aircraft_look_strength" => if let Some(n) = parse_f32(0.0, 1.5) { cfg.aircraft_look_strength = n; },
                 "aircraft_roll_inertia" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.aircraft_roll_inertia = n; },
+                "plane_horizon_level" => if let Some(n) = parse_f32(0.0, 0.5) { cfg.plane_horizon_level = n; },
                 "heli_horizon_level" => if let Some(n) = parse_f32(0.0, 0.6) { cfg.heli_horizon_level = n; },
                 "debug_log" => if let Some(b) = parse_bool() { cfg.debug_log = b; },
                 "trace_csv" => if let Some(b) = parse_bool() { cfg.trace_csv = b; },
@@ -218,9 +230,11 @@ impl DriveCamConfig {
             "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
             "brake_accel_pitch_deg_per_g = 1.5\n",
             "brake_accel_shift_m_per_g = 0.018\n",
-            "lateral_roll_deg_per_g = 0.8\n",
+            "brake_stop_rebound = 0.5\n",
+            "lateral_roll_deg_per_g = -0.5\n",
             "lateral_shift_m_per_g = 0.020\n",
-            "terrain_pitch_scale = 0.16\n",
+            "terrain_pitch_scale = 0.0\n",
+            "camber_roll_level = 0.25\n",
             "bump_shift_m_per_g = 0.010\n",
             "impact_pitch_deg = 3.5\n",
             "impact_front_shift_m = 0.060\n",
@@ -266,6 +280,7 @@ impl DriveCamConfig {
             "aircraft_g_sink_m_per_g = 0.015\n",
             "aircraft_look_strength = 0.60\n",
             "aircraft_roll_inertia = 0.60\n",
+            "plane_horizon_level = 0.16\n",
             "heli_horizon_level = 0.20\n",
             "\n",
             "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
@@ -298,6 +313,31 @@ impl DriveCamConfig {
         let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
         let mut lines: Vec<String> = existing.lines().map(String::from).collect();
         let mut changed = false;
+
+        // One-time default update when upgrading a pre-v0.5.0 INI; leaves user-edited values and v0.5.0+ INIs alone
+        let upgrading_to_v05 = !present.contains("brake_stop_rebound")
+            && sections
+                .iter()
+                .any(|s| s.entries.iter().any(|(k, _)| *k == "brake_stop_rebound"));
+        if upgrading_to_v05 {
+            const V05_UPGRADES: [(&str, f32, &str); 2] = [
+                ("lateral_roll_deg_per_g", 0.8, "lateral_roll_deg_per_g = -0.5"),
+                ("terrain_pitch_scale", 0.16, "terrain_pitch_scale = 0.0"),
+            ];
+            for line in &mut lines {
+                if line.contains('#') || line.contains(';') {
+                    continue;
+                }
+                let Some((k, v)) = ini_key_val(line) else { continue };
+                let Ok(num) = v.parse::<f32>() else { continue };
+                if let Some(&(_, _, replacement)) =
+                    V05_UPGRADES.iter().find(|&&(uk, old, _)| uk == k && (num - old).abs() < 1e-4)
+                {
+                    *line = replacement.to_string();
+                    changed = true;
+                }
+            }
+        }
 
         for (sec_idx, sec) in sections.iter().enumerate() {
             let missing: Vec<(&str, &str)> = sec
@@ -374,11 +414,15 @@ struct IniSection<'a> {
     entries: Vec<(&'a str, &'a str)>,
 }
 
-fn ini_key(raw: &str) -> Option<&str> {
+fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
     let line = raw.trim_start_matches('\u{feff}').split(['#', ';']).next()?.trim();
-    let (k, _) = line.split_once('=')?;
+    let (k, v) = line.split_once('=')?;
     let key = k.trim();
-    (!key.is_empty()).then_some(key)
+    (!key.is_empty()).then_some((key, v.trim()))
+}
+
+fn ini_key(raw: &str) -> Option<&str> {
+    ini_key_val(raw).map(|(k, _)| k)
 }
 
 fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
@@ -595,5 +639,91 @@ mod tests {
         assert!((parsed.bike_wheelie_level - 0.50).abs() < 1e-4);
         assert!((parsed.bike_stoppie_level - 0.50).abs() < 1e-4);
         assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
+    }
+
+    #[test]
+    fn migrate_v0_4_0_ini_adds_new_keys_and_updates_unchanged_defaults() {
+        let v04 = concat!(
+            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
+            "enabled = true\n",
+            "\n",
+            "# Look-ahead and drift tracking\n",
+            "drift_look_strength = 0.72\n",
+            "steer_look_deg_per_rads = 12.0\n",
+            "max_yaw_deg = 28.0\n",
+            "min_speed_mps = 3.0\n",
+            "full_speed_mps = 11.0\n",
+            "\n",
+            "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
+            "brake_accel_pitch_deg_per_g = 1.5\n",
+            "brake_accel_shift_m_per_g = 0.018\n",
+            "lateral_roll_deg_per_g = 0.8\n",
+            "lateral_shift_m_per_g = 0.020\n",
+            "terrain_pitch_scale = 0.16\n",
+            "bump_shift_m_per_g = 0.010\n",
+            "impact_pitch_deg = 3.5\n",
+            "impact_front_shift_m = 0.060\n",
+            "impact_rear_shift_m = 0.030\n",
+            "impact_side_shift_m = 0.045\n",
+            "impact_side_roll_deg = 4.0\n",
+            "impact_vertical_shift_m = 0.055\n",
+            "impact_rebound = 0.35\n",
+            "\n",
+            "# Safety clamps and spring response\n",
+            "max_pitch_deg = 5.5\n",
+            "max_roll_deg = 5.5\n",
+            "max_pos_offset_m = 0.040\n",
+            "yaw_attack_secs = 0.12\n",
+            "yaw_release_secs = 0.35\n",
+            "gforce_smooth_secs = 0.18\n",
+            "freelook_fade_start_deg = 10.0\n",
+            "freelook_fade_end_deg = 35.0\n",
+            "\n",
+            "# Bike and quad horizon leveling, cornering lean, and wheelie peek\n",
+            "bike_wheelie_level = 0.72\n",
+            "bike_stoppie_level = 0.35\n",
+            "bike_horizon_deadzone_deg = 6.0\n",
+            "bike_horizon_max_deg = 32.0\n",
+            "bike_roll_level = 0.55\n",
+            "bike_roll_max_deg = 22.0\n",
+            "bike_lean_shift_m = 0.055\n",
+            "bike_lean_drop_m = 0.020\n",
+            "bike_wheelie_peek_m = 0.250\n",
+            "bike_wheelie_peek_roll_deg = 6.0\n",
+            "quad_lean_shift_m = 0.065\n",
+            "quad_lean_drop_m = 0.020\n",
+            "quad_lean_roll_deg = 4.5\n",
+            "\n",
+            "# Boats and watercraft\n",
+            "boat_pitch_level = 0.45\n",
+            "boat_roll_level = 0.50\n",
+            "boat_lean_shift_m = 0.040\n",
+            "boat_bump_scale = 1.6\n",
+            "\n",
+            "# Aircraft (planes and helicopters)\n",
+            "aircraft_enabled = true\n",
+            "aircraft_g_sink_m_per_g = 0.015\n",
+            "aircraft_look_strength = 0.60\n",
+            "aircraft_roll_inertia = 0.60\n",
+            "heli_horizon_level = 0.20\n",
+            "\n",
+            "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
+            "debug_log = false\n",
+            "trace_csv = false\n",
+        );
+        let migrated = DriveCamConfig::migrate_ini(v04).expect("expected v0.4.0 migration");
+        assert_eq!(DriveCamConfig::parse(&migrated), DriveCamConfig::default());
+        assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
+
+        // User-customized values in v0.4.0 stay untouched
+        let v04_custom = v04.replace("lateral_roll_deg_per_g = 0.8", "lateral_roll_deg_per_g = 0.4");
+        let migrated_custom = DriveCamConfig::migrate_ini(&v04_custom).expect("expected migration");
+        let parsed_custom = DriveCamConfig::parse(&migrated_custom);
+        assert!((parsed_custom.lateral_roll_deg_per_g - 0.4).abs() < 1e-4);
+        assert!((parsed_custom.terrain_pitch_scale - 0.0).abs() < 1e-4);
+
+        // Intentionally setting 0.8 on an already-migrated v0.5.0 INI is never overwritten
+        let v05_manual_08 = migrated.replace("lateral_roll_deg_per_g = -0.5", "lateral_roll_deg_per_g = 0.8");
+        assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
     }
 }
