@@ -240,7 +240,7 @@ pub unsafe fn game_time(base: usize) -> (u32, f32) {
 
 pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) -> Option<*mut u8> {
     unsafe {
-        if phone_active(base) || active_vehicle(base, include_aircraft).is_none() {
+        if phone_active(base) || player_vehicle(base, include_aircraft).is_none() {
             return None;
         }
         let get_vs = std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
@@ -278,6 +278,28 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
 
 pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<ActiveVehicle> {
     unsafe {
+        let (veh, handle, veh_type, class) = player_vehicle(base, include_aircraft)?;
+        let pose = read_entity_pose(veh)?;
+        let armed = ped_is_armed(base, handle);
+        let bike_peek_scale = if class == VehicleClass::Motorbike {
+            bike_peek_scale(veh)
+        } else {
+            1.0
+        };
+        Some(ActiveVehicle {
+            ptr: veh,
+            veh_type,
+            class,
+            armed,
+            bike_peek_scale,
+            pose,
+        })
+    }
+}
+
+/// Returns the player's vehicle, ped handle, vehicle type and class while in gameplay in an eligible vehicle.
+unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
+    unsafe {
         if !in_play(base) || !gameplay_dominant(base) {
             return None;
         }
@@ -298,21 +320,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
             VEH_TYPE_BOAT | VEH_TYPE_KAYAK => VehicleClass::Watercraft,
             _ => VehicleClass::Car,
         };
-        let pose = read_entity_pose(veh)?;
-        let armed = ped_is_armed(base, handle);
-        let bike_peek_scale = if class == VehicleClass::Motorbike {
-            bike_peek_scale(veh)
-        } else {
-            1.0
-        };
-        Some(ActiveVehicle {
-            ptr: veh,
-            veh_type,
-            class,
-            armed,
-            bike_peek_scale,
-            pose,
-        })
+        Some((veh, handle, veh_type, class))
     }
 }
 
