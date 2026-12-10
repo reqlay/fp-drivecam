@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,14 @@ static AIRCRAFT_ENABLED: AtomicBool = AtomicBool::new(true);
 static DRIVECAM_ACTIVE: AtomicBool = AtomicBool::new(true);
 static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
+/// Bits of the tangent multiplier last applied to the first-person view's field of view.
+static FOV_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Returns the multiplier on the tangent of the half field of view this frame's first-person vehicle view carries.
+#[unsafe(no_mangle)]
+pub extern "C" fn fp_drivecam_fov_scale() -> f32 {
+    f32::from_bits(FOV_SCALE_BITS.load(Ordering::Acquire))
+}
 
 struct Runtime {
     config: ConfigWatcher,
@@ -138,7 +146,7 @@ unsafe extern "C" fn on_cam_cycle_update_label(
     unsafe { orig(prompt, out, ctx, a4) }
 }
 
-unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8) {
+unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8, _xmm0: *mut f32) {
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 || !CONFIG_ENABLED.load(Ordering::Acquire) {
         return;
@@ -158,7 +166,8 @@ unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8) {
     }
 }
 
-unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
+unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
+    FOV_SCALE_BITS.store(1.0f32.to_bits(), Ordering::Release);
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 || !game::ptr_ok(cam as u64) {
         return;
@@ -260,6 +269,13 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             &cfg,
         );
 
+        let scale = rt.physics.fov_scale;
+        let lens = focal.read_unaligned();
+        if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
+            focal.write_unaligned(lens / scale);
+            FOV_SCALE_BITS.store(scale.to_bits(), Ordering::Release);
+        }
+
         if cfg.trace_csv {
             if rt.trace_out.is_none()
                 && let Ok(f) = File::create(&rt.trace_path)
@@ -334,7 +350,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
             let vroll = (-veh_pose.right.z).clamp(-1.0, 1.0).asin().to_degrees();
             let croll = (-right.z).clamp(-1.0, 1.0).asin().to_degrees();
             log_line(&format!(
-                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg vp={:+.1} cp={:+.1} vr={:+.1} cr={:+.1} blend={:.2} aim={} zx={:.3} class={:?} vtype={} peek_scale={:.2}",
+                "speed={:.1}m/s slip={:+.1}deg yaw={:+.1}deg pitch={:+.1}deg roll={:+.1}deg vp={:+.1} cp={:+.1} vr={:+.1} cr={:+.1} blend={:.2} aim={} zx={:.3} class={:?} vtype={} peek_scale={:.2} fov_scale={:.3}",
                 rt.physics.last_speed_mps,
                 rt.physics.last_slip_deg,
                 rt.physics.last_yaw_deg,
@@ -350,6 +366,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
                 veh.class,
                 veh.veh_type,
                 veh.bike_peek_scale,
+                rt.physics.fov_scale,
             ));
         }
 

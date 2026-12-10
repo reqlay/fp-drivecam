@@ -1,7 +1,7 @@
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
 
-use crate::config::DriveCamConfig;
+use crate::config::{DriveCamConfig, PeekSide};
 use crate::game::VehicleClass;
 
 const GRAVITY: f32 = 9.81;
@@ -25,6 +25,8 @@ const LANDING_DV_THRESH: f32 = 1.1;
 const LANDING_G_SPAN: f32 = 1.8;
 const IMPACT_LANDING_PITCH_SCALE: f32 = 0.65;
 const QUAD_BODY_SCALE: f32 = 1.6;
+/// The title's first-person vehicle view at rest, vertical degrees.
+const FOV_BASE_DEG: f32 = 43.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
@@ -304,6 +306,11 @@ pub struct DriveCamState {
     shift_y: Spring1D,
     shift_z: Spring1D,
     blend: Spring1D,
+    speed_fov: Spring1D,
+    accel_fov: Spring1D,
+    fov_gate: Spring1D,
+    /// Multiplier on the tangent of the half field of view; 1 leaves the title's view as it is.
+    pub fov_scale: f32,
     pub last_speed_mps: f32,
     pub last_slip_deg: f32,
     pub last_yaw_deg: f32,
@@ -353,6 +360,10 @@ impl Default for DriveCamState {
             shift_y: Spring1D::default(),
             shift_z: Spring1D::default(),
             blend: Spring1D::default(),
+            speed_fov: Spring1D::default(),
+            accel_fov: Spring1D::default(),
+            fov_gate: Spring1D::default(),
+            fov_scale: 1.0,
             last_speed_mps: 0.0,
             last_slip_deg: 0.0,
             last_yaw_deg: 0.0,
@@ -405,6 +416,10 @@ impl DriveCamState {
         self.shift_y.reset();
         self.shift_z.reset();
         self.blend.reset();
+        self.speed_fov.reset();
+        self.accel_fov.reset();
+        self.fov_gate.reset();
+        self.fov_scale = 1.0;
         self.last_speed_mps = 0.0;
         self.last_slip_deg = 0.0;
         self.last_yaw_deg = 0.0;
@@ -791,12 +806,17 @@ impl DriveCamState {
                 let lean_sz = -lean_frac.abs() * cfg.bike_lean_drop_m;
 
                 let (peek_sx, peek_sy, peek_roll) = if class == VehicleClass::Motorbike {
-                    if rel_pitch_deg < 14.0 {
-                        if veh_lean_deg > 8.0 {
-                            self.bike_peek_side = 1.0;
-                        } else if veh_lean_deg < -8.0 || (rel_pitch_deg < 6.0 && veh_lean_deg.abs() < 4.0) {
-                            self.bike_peek_side = -1.0;
+                    match cfg.bike_wheelie_peek_side {
+                        PeekSide::Left => self.bike_peek_side = -1.0,
+                        PeekSide::Right => self.bike_peek_side = 1.0,
+                        PeekSide::Lean if rel_pitch_deg < 14.0 => {
+                            if veh_lean_deg > 8.0 {
+                                self.bike_peek_side = 1.0;
+                            } else if veh_lean_deg < -8.0 || (rel_pitch_deg < 6.0 && veh_lean_deg.abs() < 4.0) {
+                                self.bike_peek_side = -1.0;
+                            }
                         }
+                        PeekSide::Lean => {}
                     }
                     let peek_mag = smoothstep(14.0, 32.0, rel_pitch_deg) * upright * grounded * self.bike_peek_scale;
                     (
@@ -903,6 +923,23 @@ impl DriveCamState {
         let target_blend = if !active || aiming { 0.0 } else { freelook_keep };
 
         let blend = self.blend.step(target_blend, 0.09, blend_dt).clamp(0.0, 1.0);
+        let fov_allowed = active && !aiming && !is_aircraft;
+        let fov_gate = self.fov_gate.step(f32::from(u8::from(fov_allowed)), 0.25, blend_dt).clamp(0.0, 1.0);
+        let target_speed_fov = if cfg.speed_fov_enabled {
+            smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
+        } else {
+            0.0
+        };
+        // Crashes read as huge decelerations, so they would snap the view narrow
+        let crashing = self.impact_env_fwd.abs() > 0.05;
+        let target_accel_fov = if cfg.accel_fov_enabled && !crashing {
+            (a_fwd_g * cfg.accel_fov_deg_per_g).clamp(-cfg.accel_fov_max_deg, cfg.accel_fov_max_deg)
+        } else {
+            0.0
+        };
+        let speed_fov_deg = self.speed_fov.step(target_speed_fov, cfg.speed_fov_smooth_secs, dt);
+        let accel_fov_deg = self.accel_fov.step(target_accel_fov, cfg.accel_fov_smooth_secs, dt);
+        self.fov_scale = fov_tan_scale((speed_fov_deg + accel_fov_deg) * fov_gate);
         let attacking_yaw = target_yaw_deg.abs() > self.yaw.val.abs()
             && (target_yaw_deg * self.yaw.val >= 0.0 || self.yaw.val.abs() < 1.0);
         let yaw_smooth = if attacking_yaw { cfg.yaw_attack_secs } else { cfg.yaw_release_secs };
@@ -988,6 +1025,13 @@ impl DriveCamState {
     fn current_offset(&self) -> Option<CameraOffset> {
         self.last_offset
     }
+}
+
+/// Returns the tangent multiplier that widens the title's first-person vehicle view by xtra_deg vertical degrees.
+pub fn fov_tan_scale(extra_deg: f32) -> f32 {
+    let half_tan = |deg: f32| (deg.to_radians() / 2.0).tan();
+    let scale = half_tan((FOV_BASE_DEG + extra_deg).clamp(10.0, 120.0)) / half_tan(FOV_BASE_DEG);
+    if scale.is_finite() { scale } else { 1.0 }
 }
 
 pub fn apply_offset(
@@ -1510,6 +1554,63 @@ mod tests {
         let parked = parked_last.expect("parked tilted bicycle offset");
         assert!(parked.roll_rad.to_degrees() < -6.0, "parked bike should still level horizon, got {}", parked.roll_rad.to_degrees());
         assert!(parked.shift_local.x.abs() < 1e-4 && parked.shift_local.z.abs() < 1e-4, "parked kickstand tilt should not shift head: {:?}", parked.shift_local);
+    }
+
+    fn drive_straight(st: &mut DriveCamState, cfg: &DriveCamConfig, class: VehicleClass, aiming: bool, speeds: &[f32]) -> f32 {
+        let dt = 0.02;
+        let mut y = 0.0;
+        for &v in speeds {
+            y += f64::from(v * dt);
+            let p = identity_pose(0.0, y, 0.0);
+            st.step(0x5678_9999, p, p.right, p.fwd, class, aiming, true, dt, dt, cfg);
+        }
+        st.fov_scale
+    }
+
+    #[test]
+    fn speed_widens_and_braking_narrows_the_first_person_view() {
+        let cfg = DriveCamConfig { accel_fov_enabled: false, ..DriveCamConfig::default() };
+        let cruise = vec![70.0; 400];
+        let wide = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Car, false, &cruise);
+        assert!((wide - fov_tan_scale(cfg.speed_fov_deg)).abs() < 0.01, "full speed should widen by speed_fov_deg, got {wide}");
+        let slow = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Car, false, &vec![10.0; 400]);
+        assert!((slow - 1.0).abs() < 1e-3, "below speed_fov_start_mps the view is untouched, got {slow}");
+        let aimed = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Car, true, &cruise);
+        assert!((aimed - 1.0).abs() < 1e-3, "aiming leaves the view to the title, got {aimed}");
+        let flown = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Plane, false, &cruise);
+        assert!((flown - 1.0).abs() < 1e-3, "aircraft are left alone, got {flown}");
+
+        let cfg = DriveCamConfig { speed_fov_enabled: false, ..DriveCamConfig::default() };
+        let braking: Vec<f32> = (0..60).map(|i| 30.0 - i as f32 * 0.25).collect();
+        let narrow = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Car, false, &[vec![30.0; 100], braking].concat());
+        assert!(narrow < 0.97, "hard braking should narrow the view, got {narrow}");
+        let launch: Vec<f32> = (0..60).map(|i| 5.0 + i as f32 * 0.15).collect();
+        let pushed = drive_straight(&mut DriveCamState::default(), &cfg, VehicleClass::Car, false, &[vec![5.0; 100], launch].concat());
+        assert!(pushed > 1.02, "hard acceleration should widen the view, got {pushed}");
+        assert!(fov_tan_scale(cfg.accel_fov_max_deg) >= pushed, "the kick stays within accel_fov_max_deg");
+    }
+
+    #[test]
+    fn wheelie_peek_side_can_be_fixed_in_the_config() {
+        let cfg = DriveCamConfig { bike_wheelie_peek_side: PeekSide::Right, ..DriveCamConfig::default() };
+        let mut st = DriveCamState::default();
+        let dt = 0.025;
+        let (sp, cp) = 32.0f32.to_radians().sin_cos();
+        let mut y = 0.0;
+        let mut last = None;
+        for _ in 0..45 {
+            y += 14.0 * dt as f64;
+            let p = Pose {
+                right: Vec3::new(1.0, 0.0, 0.0),
+                fwd: Vec3::new(0.0, cp, sp),
+                up: Vec3::new(0.0, -sp, cp),
+                pos: [0.0, y, 0.0],
+                sector: [0, 0],
+            };
+            last = st.step(0x5678_3333, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+        }
+        let off = last.expect("motorbike wheelie peek offset");
+        assert!(off.shift_local.x > 0.20, "an upright wheelie should peek right when fixed right, got {}", off.shift_local.x);
     }
 
     #[test]
