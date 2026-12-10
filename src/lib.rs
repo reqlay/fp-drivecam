@@ -5,6 +5,7 @@ mod config;
 mod game;
 mod hook;
 mod physics;
+mod probe;
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -396,6 +397,10 @@ fn init_thread(dir: PathBuf) {
         std::thread::sleep(Duration::from_millis(100));
     };
 
+    if !probe::install() {
+        log_line("fp-drivecam: fault handler registration failed");
+        return;
+    }
     TITLE_BASE.store(base, Ordering::Release);
     let site = base + game::CAM_FINALIZE_CALL_SITE;
     let target = base + game::CAM_FINALIZE_CALL_TARGET;
