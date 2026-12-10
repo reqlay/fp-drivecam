@@ -24,7 +24,7 @@ Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_
 
 ## Toggle
 
-While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default). Camera movement fades out while aiming or free-looking; planes and helicopters can be toggled separately via `aircraft_enabled` in `fp-drivecam.ini`, and blimps are excluded.
+While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default); the choice is saved to `drivecam_active` in `fp-drivecam.ini`. Camera movement fades out while aiming or free-looking; planes and helicopters can be toggled separately via `aircraft_enabled` in `fp-drivecam.ini`, and blimps are excluded.
 
 ## Build
 

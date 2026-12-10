@@ -9,6 +9,7 @@ use std::time::{Instant, SystemTime};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriveCamConfig {
     pub enabled: bool,
+    pub drivecam_active: bool,
     pub drift_look_strength: f32,
     pub steer_look_deg_per_rads: f32,
     pub max_yaw_deg: f32,
@@ -68,6 +69,7 @@ impl Default for DriveCamConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            drivecam_active: true,
             drift_look_strength: 0.72,
             steer_look_deg_per_rads: 12.0,
             max_yaw_deg: 28.0,
@@ -145,6 +147,7 @@ impl DriveCamConfig {
             };
             match key {
                 "enabled" => if let Some(b) = parse_bool() { cfg.enabled = b; },
+                "drivecam_active" => if let Some(b) = parse_bool() { cfg.drivecam_active = b; },
                 "drift_look_strength" => if let Some(n) = parse_f32(0.0, 1.2) { cfg.drift_look_strength = n; },
                 "steer_look_deg_per_rads" => if let Some(n) = parse_f32(0.0, 40.0) { cfg.steer_look_deg_per_rads = n; },
                 "max_yaw_deg" => if let Some(n) = parse_f32(0.0, 60.0) { cfg.max_yaw_deg = n; },
@@ -219,6 +222,7 @@ impl DriveCamConfig {
         concat!(
             "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
             "enabled = true\n",
+            "drivecam_active = true\n",
             "\n",
             "# Look-ahead and drift tracking\n",
             "drift_look_strength = 0.72\n",
@@ -425,6 +429,23 @@ fn ini_key(raw: &str) -> Option<&str> {
     ini_key_val(raw).map(|(k, _)| k)
 }
 
+/// Rewrites the value of the last line setting `key` (the one `parse` honors) and keeps its trailing comment.
+fn set_ini_value(text: &str, key: &str, value: &str) -> Option<String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let line = lines.iter_mut().rev().find(|l| ini_key(l) == Some(key))?;
+    let comment = line.find(['#', ';']).map(|i| line[i..].to_string());
+    *line = match comment {
+        Some(c) => format!("{key} = {value} {c}"),
+        None => format!("{key} = {value}"),
+    };
+    let mut out = lines.join(eol);
+    if text.ends_with('\n') {
+        out.push_str(eol);
+    }
+    Some(out)
+}
+
 fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
     let mut sections = Vec::new();
     let mut cur = IniSection {
@@ -483,6 +504,16 @@ impl ConfigWatcher {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Records the in-game camera-cycle choice in the INI so it survives a restart.
+    pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
+        self.current.drivecam_active = active;
+        let value = if active { "true" } else { "false" };
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| set_ini_value(&text, "drivecam_active", value))
+            .is_some_and(|updated| fs::write(&self.path, updated).is_ok())
     }
 
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
@@ -639,6 +670,38 @@ mod tests {
         assert!((parsed.bike_wheelie_level - 0.50).abs() < 1e-4);
         assert!((parsed.bike_stoppie_level - 0.50).abs() < 1e-4);
         assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
+    }
+
+    #[test]
+    fn drivecam_active_parses_overrides_and_ignores_invalid_values() {
+        assert!(DriveCamConfig::default().drivecam_active);
+        assert!(!DriveCamConfig::parse("drivecam_active = no\n").drivecam_active);
+        assert!(DriveCamConfig::parse("drivecam_active = 2\n").drivecam_active);
+    }
+
+    #[test]
+    fn migrate_v0_5_0_ini_adds_drivecam_active_after_enabled() {
+        let v05 = DriveCamConfig::default_ini().replace("drivecam_active = true\n", "");
+        let migrated = DriveCamConfig::migrate_ini(&v05).expect("expected v0.5.0 migration");
+        assert!(migrated.starts_with(concat!(
+            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
+            "enabled = true\n",
+            "drivecam_active = true\n",
+            "\n",
+        )));
+        assert_eq!(migrated, DriveCamConfig::default_ini());
+    }
+
+    #[test]
+    fn set_ini_value_rewrites_last_matching_line_and_keeps_comment_and_eol() {
+        let text = "enabled = true\r\ndrivecam_active = true\r\nmax_yaw_deg = 28.0\r\ndrivecam_active = on ; mine\r\n";
+        let updated = set_ini_value(text, "drivecam_active", "false").expect("key present");
+        assert_eq!(
+            updated,
+            "enabled = true\r\ndrivecam_active = true\r\nmax_yaw_deg = 28.0\r\ndrivecam_active = false ; mine\r\n"
+        );
+        assert!(!DriveCamConfig::parse(&updated).drivecam_active);
+        assert_eq!(set_ini_value("enabled = true\n", "drivecam_active", "false"), None);
     }
 
     #[test]

@@ -172,7 +172,12 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
     if rt.config.reload_if_changed(now, false) {
         CONFIG_ENABLED.store(rt.config.current.enabled, Ordering::Release);
         AIRCRAFT_ENABLED.store(rt.config.current.aircraft_enabled, Ordering::Release);
+        DRIVECAM_ACTIVE.store(rt.config.current.drivecam_active, Ordering::Release);
         log_line(&format!("reloaded {}", rt.config.path().display()));
+    }
+    let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
+    if active != rt.config.current.drivecam_active && !rt.config.persist_drivecam_active(active) {
+        log_line("fp-drivecam: failed to save camera mode to INI");
     }
     let cfg = rt.config.current;
     if !cfg.enabled {
@@ -222,7 +227,6 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8) {
         }
     };
     let effective_wall = if dt_game > 0.35 { 1.0 } else { dt_wall };
-    let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
 
     unsafe {
         let read_v3 = |off: usize| -> Vec3 {
@@ -372,6 +376,7 @@ fn init_thread(dir: PathBuf) {
     let watcher = ConfigWatcher::new(ini.clone());
     CONFIG_ENABLED.store(watcher.current.enabled, Ordering::Release);
     AIRCRAFT_ENABLED.store(watcher.current.aircraft_enabled, Ordering::Release);
+    DRIVECAM_ACTIVE.store(watcher.current.drivecam_active, Ordering::Release);
     let _ = RUNTIME.set(Mutex::new(Runtime {
         config: watcher,
         physics: DriveCamState::default(),
