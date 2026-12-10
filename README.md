@@ -40,4 +40,4 @@ Output: `target/release/fp_drivecam.dll`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
