@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,15 +30,6 @@ static AIRCRAFT_ENABLED: AtomicBool = AtomicBool::new(true);
 static DRIVECAM_ACTIVE: AtomicBool = AtomicBool::new(true);
 static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
-/// Bits of the tangent multiplier last applied to the first-person view's field of view.
-static FOV_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000);
-
-/// Returns the multiplier on the tangent of the half field of view this frame's first-person vehicle view carries.
-#[unsafe(no_mangle)]
-pub extern "C" fn fp_drivecam_fov_scale() -> f32 {
-    f32::from_bits(FOV_SCALE_BITS.load(Ordering::Acquire))
-}
-
 struct Runtime {
     config: ConfigWatcher,
     physics: DriveCamState,
@@ -167,7 +158,6 @@ unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8, _xmm0: *mut f32) {
 }
 
 unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
-    FOV_SCALE_BITS.store(1.0f32.to_bits(), Ordering::Release);
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 || !game::ptr_ok(cam as u64) {
         return;
@@ -273,7 +263,6 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         let lens = focal.read_unaligned();
         if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
             focal.write_unaligned(lens / scale);
-            FOV_SCALE_BITS.store(scale.to_bits(), Ordering::Release);
         }
 
         if cfg.trace_csv {
