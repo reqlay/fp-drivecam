@@ -47,6 +47,8 @@ pub struct DriveCamConfig {
     pub gforce_smooth_secs: f32,
     pub freelook_fade_start_deg: f32,
     pub freelook_fade_end_deg: f32,
+    /// Multiplier on the head's motion while the phone is up.
+    pub phone_motion_scale: f32,
     pub bike_wheelie_level: f32,
     pub bike_stoppie_level: f32,
     pub bike_horizon_deadzone_deg: f32,
@@ -122,6 +124,7 @@ impl Default for DriveCamConfig {
             gforce_smooth_secs: 0.18,
             freelook_fade_start_deg: 10.0,
             freelook_fade_end_deg: 35.0,
+            phone_motion_scale: 0.5,
             bike_wheelie_level: 0.72,
             bike_stoppie_level: 0.35,
             bike_horizon_deadzone_deg: 6.0,
@@ -214,6 +217,7 @@ impl DriveCamConfig {
                 "gforce_smooth_secs" => if let Some(n) = parse_f32(0.04, 0.6) { cfg.gforce_smooth_secs = n; },
                 "freelook_fade_start_deg" => if let Some(n) = parse_f32(2.0, 60.0) { cfg.freelook_fade_start_deg = n; },
                 "freelook_fade_end_deg" => if let Some(n) = parse_f32(5.0, 90.0) { cfg.freelook_fade_end_deg = n; },
+                "phone_motion_scale" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.phone_motion_scale = n; },
                 "bike_horizon_level" => if let Some(n) = parse_f32(0.0, 1.0) {
                     cfg.bike_wheelie_level = n;
                     cfg.bike_stoppie_level = n;
@@ -315,6 +319,7 @@ impl DriveCamConfig {
             "gforce_smooth_secs = 0.18\n",
             "freelook_fade_start_deg = 10.0\n",
             "freelook_fade_end_deg = 35.0\n",
+            "phone_motion_scale = 0.5\n",
             "\n",
             "# Bike and quad horizon leveling, cornering lean, and wheelie peek\n",
             "bike_wheelie_level = 0.72\n",
@@ -742,6 +747,21 @@ mod tests {
             .replace(section, "")
             .replace("brake_fov_scale = 0.8\n", "");
         let migrated = DriveCamConfig::migrate_ini(&v051).expect("expected migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
+    }
+
+    #[test]
+    fn phone_motion_scale_parses_overrides_and_clamps() {
+        assert_eq!(DriveCamConfig::default().phone_motion_scale, 0.5);
+        assert_eq!(DriveCamConfig::parse("phone_motion_scale = 0.25\n").phone_motion_scale, 0.25);
+        assert_eq!(DriveCamConfig::parse("phone_motion_scale = -1\n").phone_motion_scale, 0.0);
+        assert_eq!(DriveCamConfig::parse("phone_motion_scale = 9\n").phone_motion_scale, 1.0);
+    }
+
+    #[test]
+    fn migrate_adds_the_phone_motion_scale_key_to_a_v0_5_2_ini() {
+        let v052 = DriveCamConfig::default_ini().replace("phone_motion_scale = 0.5\n", "");
+        let migrated = DriveCamConfig::migrate_ini(&v052).expect("expected migration");
         assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 

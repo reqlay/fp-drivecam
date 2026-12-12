@@ -363,7 +363,7 @@ unsafe fn gameplay_dominant(base: usize) -> bool {
     }
 }
 
-unsafe fn phone_active(base: usize) -> bool {
+pub unsafe fn phone_active(base: usize) -> bool {
     unsafe {
         let mgr = ((base + UI_HUD_MGR) as *const u64).read_unaligned();
         ptr_ok(mgr) && hud_phone_visible(mgr).unwrap_or(false)

@@ -344,6 +344,7 @@ pub struct DriveCamState {
     speed_fov: Spring1D,
     accel_fov: Spring1D,
     fov_gate: Spring1D,
+    phone: bool,
     gearbox: Option<Gearbox>,
     prev_gearbox: Option<Gearbox>,
     gear_shift: Option<GearShift>,
@@ -403,6 +404,7 @@ impl Default for DriveCamState {
             speed_fov: Spring1D::default(),
             accel_fov: Spring1D::default(),
             fov_gate: Spring1D::default(),
+            phone: false,
             gearbox: None,
             prev_gearbox: None,
             gear_shift: None,
@@ -425,6 +427,10 @@ impl DriveCamState {
 
     pub fn set_gearbox(&mut self, gearbox: Option<Gearbox>) {
         self.gearbox = gearbox;
+    }
+
+    pub fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
     }
 
     /// Moves the head to the acceleration a gear change is about to produce, before the measured motion shows it.
@@ -1050,11 +1056,13 @@ impl DriveCamState {
             cam_fwd.dot(veh.fwd).clamp(-1.0, 1.0).acos().to_degrees()
         };
         let freelook_keep = 1.0 - smoothstep(cfg.freelook_fade_start_deg, cfg.freelook_fade_end_deg, look_angle_deg);
-        let target_blend = if !active || aiming { 0.0 } else { freelook_keep };
+        let phone_scale = if self.phone { cfg.phone_motion_scale } else { 1.0 };
+        let target_blend = if !active || aiming { 0.0 } else { freelook_keep * phone_scale };
 
         let blend = self.blend.step(target_blend, 0.09, blend_dt).clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
-        let fov_gate = self.fov_gate.step(f32::from(u8::from(fov_allowed)), 0.25, blend_dt).clamp(0.0, 1.0);
+        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale;
+        let fov_gate = self.fov_gate.step(target_fov_gate, 0.25, blend_dt).clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
         } else {
