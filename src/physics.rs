@@ -856,7 +856,10 @@ impl DriveCamState {
         let crashing = self.impact_env_fwd.abs() > 0.05;
         let contact = if crashing || self.impact_env_lat.abs() > 0.05 { 0.0 } else { wheels_loaded * upright };
         // The engine also carries the climb, which measured acceleration leaves out; downhill coasting is the reverse
-        let drive_g = (a_fwd_g + veh.fwd.z).clamp(0.0, GEAR_MAX_DRIVE_G) * contact;
+        // Travel slope rather than body pitch, so a wheelie does not count as a climb
+        let speed_3d = self.vel_filt.len();
+        let climb = if speed_3d > 0.5 && v_fwd > 0.5 { self.vel_filt.z / speed_3d } else { veh.fwd.z };
+        let drive_g = (a_fwd_g + climb).clamp(0.0, GEAR_MAX_DRIVE_G) * contact;
         let gear_lead = self.gear_lead_g(a_fwd_g, drive_g, contact, dt, cfg) * cfg.shift_jolt_scale * body_scale;
         let gear_pitch_deg = gear_lead * cfg.brake_accel_pitch_deg_per_g;
         let gear_sy = -gear_lead * cfg.brake_accel_shift_m_per_g;
@@ -1154,7 +1157,7 @@ impl DriveCamState {
     }
 }
 
-/// Returns the tangent multiplier that widens the title's first-person vehicle view by xtra_deg vertical degrees.
+/// Returns the tangent multiplier that widens the title's first-person vehicle view by `extra_deg` vertical degrees.
 pub fn fov_tan_scale(extra_deg: f32) -> f32 {
     let half_tan = |deg: f32| (deg.to_radians() / 2.0).tan();
     let scale = half_tan((FOV_BASE_DEG + extra_deg).clamp(10.0, 120.0)) / half_tan(FOV_BASE_DEG);
@@ -2690,6 +2693,47 @@ mod tests {
             let peak = gear_jolt_effect(&frames).iter().map(|e| e.0.abs().max(e.1.abs() * 100.0)).fold(0.0, f32::max);
             assert!(peak < 1e-4, "{name} should not jolt, got {peak}");
         }
+    }
+
+    #[test]
+    fn wheelie_upshift_nods_no_deeper_than_on_flat_ground() {
+        let pull = 2.0;
+        let frames = [
+            vec![(pull, gearbox(2, 2, 1.0, 600.0)); 100],
+            vec![(0.0, gearbox(2, 3, 0.0, 600.0)); 20],
+            vec![(pull * 0.75, gearbox(3, 3, 1.0, 450.0)); 60],
+        ]
+        .concat();
+        let nod = |pitch_deg: f32, jolt: bool| -> Vec<f32> {
+            let cfg = DriveCamConfig { shift_jolt_enabled: jolt, ..DriveCamConfig::default() };
+            let (s, c) = pitch_deg.to_radians().sin_cos();
+            let mut st = DriveCamState::default();
+            let dt = 0.02;
+            let (mut y, mut v) = (0.0f64, 10.0f32);
+            frames
+                .iter()
+                .map(|&(accel, gb)| {
+                    v += accel * dt;
+                    y += f64::from(v * dt);
+                    let p = Pose {
+                        right: Vec3::new(1.0, 0.0, 0.0),
+                        fwd: Vec3::new(0.0, c, s),
+                        up: Vec3::new(0.0, -s, c),
+                        pos: [0.0, y, 0.0],
+                        sector: [0, 0],
+                    };
+                    st.set_gearbox(Some(gb));
+                    st.step(0x4242_1000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg)
+                        .map_or(0.0, |o| o.pitch_rad.to_degrees())
+                })
+                .collect()
+        };
+        let deepest = |pitch_deg: f32| {
+            nod(pitch_deg, true).iter().zip(nod(pitch_deg, false)).map(|(a, b)| a - b).fold(0.0, f32::min)
+        };
+        let (flat, wheelie) = (deepest(0.0), deepest(30.0));
+        assert!(flat < -0.05, "a flat upshift should nod, got {flat}");
+        assert!(wheelie > 1.3 * flat, "a wheelie is not a climb, so it should nod like flat ground: {wheelie} vs {flat}");
     }
 
     #[test]
