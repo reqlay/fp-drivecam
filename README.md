@@ -4,7 +4,8 @@ First-person driving camera dynamics for build `1.0.2.1`.
 
 - Look-ahead and drift slip tracking
 - Speed and acceleration FOV for land and water vehicles
-- Braking, acceleration, gear-shift, brake-to-stop suspension rebound, cornering roll, side-slope camber leveling, road bump, 360-degree impact, and jump/wave-landing head movement
+- Head movement under braking, acceleration and gear shifts, with suspension rebound when braking to a stop
+- Cornering roll, camber leveling on side slopes, road bumps, impacts from any direction, and jump and wave landings
 - Bike horizon leveling, cornering lean, and chassis-scaled motorbike wheelie side-peek
 - Quad inward cornering lean and unstrapped suspension head movement
 - Watercraft wave horizon leveling, turn look-ahead, and carve lean
@@ -21,11 +22,13 @@ First-person driving camera dynamics for build `1.0.2.1`.
 
 Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_drivecam.asi` for an ASI loader.
 
-`fp-drivecam.ini` is generated beside the DLL on first launch, automatically adds new keys on update, and reloads within 0.5 s when edited.
+`fp-drivecam.ini` is created beside the DLL on first launch. Updates add new keys to it automatically, and edits take effect within 0.5 s.
 
 ## Toggle
 
-While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, default); the choice is saved to `drivecam_active` in `fp-drivecam.ini`. Camera movement fades out while aiming or free-looking; planes and helicopters can be toggled separately via `aircraft_enabled` in `fp-drivecam.ini`, and blimps are excluded.
+While in a vehicle in first person, use the in-game camera-cycle prompt (the same control that cycles third-person camera distance) to switch between `1/2` (standard first person) and `2/2` (DriveCam, the default). The choice is saved to `drivecam_active` in `fp-drivecam.ini`.
+
+Camera movement fades out while you aim or free-look. `aircraft_enabled` in `fp-drivecam.ini` turns DriveCam on or off for planes and helicopters separately. DriveCam does not apply to blimps.
 
 ## Build
 
