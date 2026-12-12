@@ -3,6 +3,7 @@
 First-person driving camera dynamics for build `1.0.2.1`.
 
 - Look-ahead and drift slip tracking
+- Speed and acceleration FOV for land and water vehicles
 - Braking, acceleration, brake-to-stop suspension rebound, cornering roll, side-slope camber leveling, road bump, 360-degree impact, and jump/wave-landing head movement
 - Bike horizon leveling, cornering lean, and chassis-scaled motorbike wheelie side-peek
 - Quad inward cornering lean and unstrapped suspension head movement
