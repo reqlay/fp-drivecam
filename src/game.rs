@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Memory::{
     VirtualQuery,
 };
 
-use crate::physics::{Pose, Vec3};
+use crate::physics::{Gearbox, Pose, Vec3};
 use crate::probe::read;
 
 // Build 1.0.2.1 RVAs and struct offsets
@@ -58,9 +58,28 @@ const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
 const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
 
-const PED_COMP_STRIDE: usize = 0x0abb_eecc;
-const PED_COMP_MAP: usize = 0x0abb_eed8;
-const PED_COMP_POOLS: usize = 0x0abb_eee8;
+/// Holds the globals of one entity component store and the handle type it serves.
+struct CompStore {
+    stride: usize,
+    map: usize,
+    pools: usize,
+    handle_type: u32,
+}
+
+const PED_COMPS: CompStore =
+    CompStore { stride: 0x0abb_eecc, map: 0x0abb_eed8, pools: 0x0abb_eee8, handle_type: 0x0006_0000 };
+const VEH_COMPS: CompStore =
+    CompStore { stride: 0x0abb_dfe4, map: 0x0abb_dff0, pools: 0x0abb_e000, handle_type: 0x0004_0000 };
+const VEH_COMP_TRANSMISSION: usize = 0x10;
+const VEH_COMP_POWERTRAIN: usize = 0x12;
+const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
+const POWER_ENGINES_OFF: u64 = 0xf0;
+// rad/s, written by the drivetrain solver
+const ENGINE_SPEED_OFF: u64 = 0x34;
+const TRANS_THROTTLE_OFF: u64 = 0x70;
+const TRANS_GEAR_OFF: u64 = 0xd4;
+const TRANS_NEXT_GEAR_OFF: u64 = 0xdc;
+const TRANS_FIRST_GEAR_OFF: u64 = 0xf8;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
 const PED_COMP_WEAPON: usize = 0x4b;
@@ -137,6 +156,7 @@ pub struct ActiveVehicle {
     pub armed: bool,
     pub bike_peek_scale: f32,
     pub pose: Pose,
+    pub gearbox: Option<Gearbox>,
 }
 
 // fwEntity Mat34V (+0x40..+0x7F); 32 m sector (i16, i16) packed at +0x7C..+0x7F
@@ -285,6 +305,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
         } else {
             1.0
         };
+        let geared = matches!(class, VehicleClass::Car | VehicleClass::Motorbike | VehicleClass::Quad);
         Some(ActiveVehicle {
             ptr: veh,
             veh_type,
@@ -292,6 +313,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
             armed,
             bike_peek_scale,
             pose,
+            gearbox: if geared { gearbox(base, veh) } else { None },
         })
     }
 }
@@ -380,18 +402,18 @@ unsafe fn hud_phone_visible(mgr: u64) -> Option<bool> {
     }
 }
 
-unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
-    if (ped_handle & 0x003e_0000) != 0x0006_0000 {
+unsafe fn comp_with_size(base: usize, store: &CompStore, handle: u32, comp_id: usize) -> Option<(u64, u64)> {
+    if (handle & 0x003e_0000) != store.handle_type {
         return None;
     }
-    let ent_idx = (ped_handle & INVALID_HANDLE_IDX) as usize;
+    let ent_idx = (handle & INVALID_HANDLE_IDX) as usize;
     if ent_idx == INVALID_HANDLE_IDX as usize {
         return None;
     }
     unsafe {
-        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
-        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
-        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
+        let stride = ((base + store.stride) as *const u32).read_unaligned() as usize;
+        let map = ((base + store.map) as *const u64).read_unaligned();
+        let pools = ((base + store.pools) as *const u64).read_unaligned();
         if !(1..=512).contains(&stride) || comp_id >= stride || !ptr_ok_u16(map) || !ptr_ok(pools) {
             return None;
         }
@@ -410,12 +432,33 @@ unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Op
 }
 
 unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
-    unsafe { ped_comp_with_size(base, ped_handle, comp_id).map(|(c, _)| c) }
+    unsafe { comp_with_size(base, &PED_COMPS, ped_handle, comp_id).map(|(c, _)| c) }
+}
+
+/// Reads the gearbox and the first engine's speed.
+unsafe fn gearbox(base: usize, veh: u64) -> Option<Gearbox> {
+    unsafe {
+        let handle = read::<u32>(veh + 0x9c)?;
+        let (power, _) = comp_with_size(base, &VEH_COMPS, handle, VEH_COMP_POWERTRAIN)?;
+        let (trans, _) = comp_with_size(base, &VEH_COMPS, handle, VEH_COMP_TRANSMISSION)?;
+        if read::<u32>(power + POWER_ENGINE_COUNT_OFF)? == 0 {
+            return None;
+        }
+        let engine = read::<u64>(power + POWER_ENGINES_OFF).filter(|&p| ptr_ok(p))?;
+        let gb = Gearbox {
+            gear: read(trans + TRANS_GEAR_OFF)?,
+            next: read(trans + TRANS_NEXT_GEAR_OFF)?,
+            first: read(trans + TRANS_FIRST_GEAR_OFF)?,
+            throttle: read(trans + TRANS_THROTTLE_OFF)?,
+            engine_speed: read(engine + ENGINE_SPEED_OFF)?,
+        };
+        (gb.throttle.is_finite() && gb.engine_speed.is_finite()).then_some(gb)
+    }
 }
 
 unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
     unsafe {
-        let Some((comp, elem_size)) = ped_comp_with_size(base, ped_handle, PED_COMP_WEAPON) else {
+        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_WEAPON) else {
             return false;
         };
         if elem_size < PED_WEAPON_HASH_OFF + 4 {

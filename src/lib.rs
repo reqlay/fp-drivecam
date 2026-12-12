@@ -246,6 +246,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         let aiming = veh.armed || (0.05..0.95).contains(&zoom_x);
 
         rt.physics.set_bike_peek_scale(veh.bike_peek_scale);
+        rt.physics.set_gearbox(veh.gearbox);
         let off = rt.physics.step(
             veh_ptr,
             veh_pose,

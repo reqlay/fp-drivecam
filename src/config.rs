@@ -79,7 +79,12 @@ pub struct DriveCamConfig {
     pub accel_fov_enabled: bool,
     pub accel_fov_deg_per_g: f32,
     pub accel_fov_max_deg: f32,
+    /// Multiplier on the narrowing under braking.
+    pub brake_fov_scale: f32,
     pub accel_fov_smooth_secs: f32,
+    pub shift_jolt_enabled: bool,
+    /// Multiplier on the head's response to the drive cut and return of a gear change.
+    pub shift_jolt_scale: f32,
     pub debug_log: bool,
     pub trace_csv: bool,
 }
@@ -149,7 +154,10 @@ impl Default for DriveCamConfig {
             accel_fov_enabled: true,
             accel_fov_deg_per_g: 3.0,
             accel_fov_max_deg: 3.0,
+            brake_fov_scale: 0.8,
             accel_fov_smooth_secs: 0.25,
+            shift_jolt_enabled: true,
+            shift_jolt_scale: 1.0,
             debug_log: false,
             trace_csv: false,
         }
@@ -247,7 +255,10 @@ impl DriveCamConfig {
                 "accel_fov_enabled" => if let Some(b) = parse_bool() { cfg.accel_fov_enabled = b; },
                 "accel_fov_deg_per_g" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.accel_fov_deg_per_g = n; },
                 "accel_fov_max_deg" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.accel_fov_max_deg = n; },
+                "brake_fov_scale" => if let Some(n) = parse_f32(0.0, 2.0) { cfg.brake_fov_scale = n; },
                 "accel_fov_smooth_secs" => if let Some(n) = parse_f32(0.05, 1.5) { cfg.accel_fov_smooth_secs = n; },
+                "shift_jolt_enabled" => if let Some(b) = parse_bool() { cfg.shift_jolt_enabled = b; },
+                "shift_jolt_scale" => if let Some(n) = parse_f32(0.0, 3.0) { cfg.shift_jolt_scale = n; },
                 "debug_log" => if let Some(b) = parse_bool() { cfg.debug_log = b; },
                 "trace_csv" => if let Some(b) = parse_bool() { cfg.trace_csv = b; },
                 _ => {}
@@ -345,6 +356,11 @@ impl DriveCamConfig {
             "accel_fov_deg_per_g = 3.0\n",
             "accel_fov_max_deg = 3.0\n",
             "accel_fov_smooth_secs = 0.25\n",
+            "brake_fov_scale = 0.8\n",
+            "\n",
+            "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
+            "shift_jolt_enabled = true\n",
+            "shift_jolt_scale = 1.0\n",
             "\n",
             "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
             "debug_log = false\n",
@@ -712,6 +728,21 @@ mod tests {
         );
         assert_eq!(migrated, expected);
         assert_eq!(DriveCamConfig::migrate_ini_with_template(&migrated, template), None);
+    }
+
+    #[test]
+    fn migrate_adds_the_brake_fov_and_gear_shift_keys_to_a_v0_5_1_ini() {
+        let section = concat!(
+            "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
+            "shift_jolt_enabled = true\n",
+            "shift_jolt_scale = 1.0\n",
+            "\n",
+        );
+        let v051 = DriveCamConfig::default_ini()
+            .replace(section, "")
+            .replace("brake_fov_scale = 0.8\n", "");
+        let migrated = DriveCamConfig::migrate_ini(&v051).expect("expected migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 
     #[test]
