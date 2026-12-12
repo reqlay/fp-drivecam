@@ -20,6 +20,8 @@ First-person driving camera dynamics for build `1.0.2.1`.
 
 ## Install
 
+Download the latest [`fp_drivecam.dll`](https://github.com/reqlay/fp-drivecam/releases/latest/download/fp_drivecam.dll) (all versions are on the [releases page](https://github.com/reqlay/fp-drivecam/releases)).
+
 Place `fp_drivecam.dll` in your runner's `mods/` directory, or rename it to `fp_drivecam.asi` for an ASI loader.
 
 `fp-drivecam.ini` is created beside the DLL on first launch. Updates add new keys to it automatically, and edits take effect within 0.5 s.
