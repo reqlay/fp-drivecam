@@ -47,6 +47,10 @@ pub const CAM_FWD_AT: usize = 0x30;
 pub const CAM_UP_AT: usize = 0x40;
 pub const CAM_POS_AT: usize = 0x50;
 pub const CAM_ZOOM_X_AT: usize = 0x1b20;
+const CAM_LOOK_HELPER_OFF: u64 = 0x1080;
+const CAM_LOOK_HELPER_VTABLE: usize = 0x065b_8c00;
+const CAM_LOOK_LAST_MS_AT: u64 = 0x1b80;
+const CAM_LOOK_ACTIVE_AT: u64 = 0x1b84;
 
 const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const UI_HUD_MGR: usize = 0x0999_abd8;
@@ -57,6 +61,8 @@ const SYS_PAUSE: usize = 0x0744_6278;
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
 const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
+const CAM_DIRECTOR_STACK_COUNT: usize = 0x098c_14f4;
+const CAM_DIRECTOR_STACK: usize = 0x098c_14f8;
 
 /// Holds the globals of one entity component store and the handle type it serves.
 struct CompStore {
@@ -155,12 +161,19 @@ impl VehicleClass {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct LookInput {
+    pub last_ms: u32,
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct ActiveVehicle {
     pub ptr: u64,
     pub veh_type: u32,
     pub class: VehicleClass,
     pub armed: bool,
     pub bike_peek_scale: f32,
+    pub director_weight: f32,
     pub pose: Pose,
     pub gearbox: Option<Gearbox>,
 }
@@ -265,7 +278,7 @@ pub unsafe fn game_time(base: usize) -> (u32, f32) {
 
 pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) -> Option<*mut u8> {
     unsafe {
-        if phone_active(base) || player_vehicle(base, include_aircraft).is_none() {
+        if phone_active(base) || !gameplay_dominant(base) || player_vehicle(base, include_aircraft).is_none() {
             return None;
         }
         let get_vs = std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
@@ -303,6 +316,10 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
 
 pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<ActiveVehicle> {
     unsafe {
+        let director_weight = gameplay_director_weight(base);
+        if director_weight <= 0.001 {
+            return None;
+        }
         let (veh, handle, veh_type, class) = player_vehicle(base, include_aircraft)?;
         let pose = read_entity_pose(veh)?;
         let armed = ped_is_armed(base, handle);
@@ -318,6 +335,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
             class,
             armed,
             bike_peek_scale,
+            director_weight,
             pose,
             gearbox: if geared { gearbox(base, veh) } else { None },
         })
@@ -327,7 +345,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
 /// Returns the player's vehicle, ped handle, vehicle type and class while in gameplay in an eligible vehicle.
 unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
-        if !in_play(base) || !gameplay_dominant(base) {
+        if !in_play(base) {
             return None;
         }
         let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
@@ -366,6 +384,48 @@ unsafe fn gameplay_dominant(base: usize) -> bool {
         let dom = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
         let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
         ptr_ok(gp) && dom == gp
+    }
+}
+
+/// Returns the gameplay director's composite render weight in `0..=1` from the finalized director stack.
+unsafe fn gameplay_director_weight(base: usize) -> f32 {
+    unsafe {
+        let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        if !ptr_ok(gp) {
+            return 0.0;
+        }
+        let count = ((base + CAM_DIRECTOR_STACK_COUNT) as *const u32).read_unaligned();
+        if count > 8 {
+            return if gameplay_dominant(base) { 1.0 } else { 0.0 };
+        }
+        let mut total = 0.0f32;
+        for i in 0..usize::try_from(count).unwrap_or(0) {
+            let entry = (base + CAM_DIRECTOR_STACK + i * 16) as u64;
+            if let (Some(ptr), Some(w)) = (read::<u64>(entry), read::<f32>(entry + 8))
+                && ptr == gp
+                && w.is_finite()
+            {
+                total += w.clamp(0.0, 1.0);
+            }
+        }
+        total.clamp(0.0, 1.0)
+    }
+}
+
+/// Reads `LookInputBlock` from `camFirstPerson`'s embedded look helper after verifying its vtable.
+pub unsafe fn look_input(base: usize, cam: *const u8) -> Option<LookInput> {
+    unsafe {
+        let cam_ptr = cam as u64;
+        if !ptr_ok(cam_ptr) {
+            return None;
+        }
+        let vtbl = read::<u64>(cam_ptr + CAM_LOOK_HELPER_OFF)?;
+        if vtbl != (base + CAM_LOOK_HELPER_VTABLE) as u64 {
+            return None;
+        }
+        let last_ms = read::<u32>(cam_ptr + CAM_LOOK_LAST_MS_AT)?;
+        let active = read::<u8>(cam_ptr + CAM_LOOK_ACTIVE_AT)? != 0;
+        Some(LookInput { last_ms, active })
     }
 }
 

@@ -345,6 +345,8 @@ pub struct DriveCamState {
     accel_fov: Spring1D,
     fov_gate: Spring1D,
     phone: bool,
+    director_weight: f32,
+    looked_recently: Option<bool>,
     gearbox: Option<Gearbox>,
     prev_gearbox: Option<Gearbox>,
     gear_shift: Option<GearShift>,
@@ -405,6 +407,8 @@ impl Default for DriveCamState {
             accel_fov: Spring1D::default(),
             fov_gate: Spring1D::default(),
             phone: false,
+            director_weight: 1.0,
+            looked_recently: None,
             gearbox: None,
             prev_gearbox: None,
             gear_shift: None,
@@ -431,6 +435,14 @@ impl DriveCamState {
 
     pub fn set_phone(&mut self, phone: bool) {
         self.phone = phone;
+    }
+
+    pub fn set_director_weight(&mut self, weight: f32) {
+        self.director_weight = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 1.0 };
+    }
+
+    pub fn set_looked_recently(&mut self, looked: Option<bool>) {
+        self.looked_recently = looked;
     }
 
     /// Moves the head to the acceleration a gear change is about to produce, before the measured motion shows it.
@@ -1043,7 +1055,8 @@ impl DriveCamState {
             (-bump_g * cfg.bump_shift_m_per_g * bump_scale).clamp(-clamp_z, clamp_z)
         };
 
-        let look_angle_deg = if class.uses_horizontal_freelook() {
+        let horizontal_freelook = class.uses_horizontal_freelook() || self.looked_recently == Some(false);
+        let look_angle_deg = if horizontal_freelook {
             let ch = (cam_fwd.x * cam_fwd.x + cam_fwd.y * cam_fwd.y).sqrt();
             let vh = (veh.fwd.x * veh.fwd.x + veh.fwd.y * veh.fwd.y).sqrt();
             if ch > 0.15 && vh > 0.15 {
@@ -1057,11 +1070,12 @@ impl DriveCamState {
         };
         let freelook_keep = 1.0 - smoothstep(cfg.freelook_fade_start_deg, cfg.freelook_fade_end_deg, look_angle_deg);
         let phone_scale = if self.phone { cfg.phone_motion_scale } else { 1.0 };
-        let target_blend = if !active || aiming { 0.0 } else { freelook_keep * phone_scale };
+        let dir_weight = self.director_weight;
+        let target_blend = if !active || aiming { 0.0 } else { freelook_keep * phone_scale * dir_weight };
 
         let blend = self.blend.step(target_blend, 0.09, blend_dt).clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
-        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale;
+        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale * dir_weight;
         let fov_gate = self.fov_gate.step(target_fov_gate, 0.25, blend_dt).clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
@@ -2802,5 +2816,55 @@ mod tests {
         assert_eq!(clamped.aircraft_roll_inertia, 1.0);
         assert_eq!(clamped.plane_horizon_level, 0.5);
         assert_eq!(clamped.heli_horizon_level, 0.6);
+    }
+
+    #[test]
+    fn director_weight_scales_offsets_and_fov() {
+        let cfg = DriveCamConfig::default();
+        let run = |weight: f32| {
+            let mut st = DriveCamState::default();
+            st.set_director_weight(weight);
+            let veh_id = 0x5555_0000;
+            let dt = 0.025;
+            let mut x = 0.0;
+            let mut y = 0.0;
+            let mut last = None;
+            for _ in 0..80 {
+                let p = identity_pose(x, y, 0.0);
+                last = st.step(veh_id, p, p.right, p.fwd, VehicleClass::Car, false, true, dt, dt, &cfg);
+                x += 8.0 * dt as f64;
+                y += 22.0 * dt as f64;
+            }
+            (last.unwrap(), st.fov_scale)
+        };
+        let (full, full_fov) = run(1.0);
+        let (half, half_fov) = run(0.5);
+        assert!((half.yaw_rad / full.yaw_rad - 0.5).abs() < 0.05);
+        assert!(((half_fov - 1.0) / (full_fov - 1.0) - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn unlooked_vertical_pitch_lag_does_not_fade_car() {
+        let cfg = DriveCamConfig::default();
+        let run = |looked: Option<bool>, cam_fwd: Vec3| {
+            let mut st = DriveCamState::default();
+            st.set_looked_recently(looked);
+            let veh_id = 0x6666_0000;
+            let dt = 0.025;
+            let mut x = 0.0;
+            let mut y = 0.0;
+            for _ in 0..40 {
+                let p = identity_pose(x, y, 0.0);
+                st.step(veh_id, p, p.right, cam_fwd, VehicleClass::Car, false, true, dt, dt, &cfg);
+                x += 8.0 * dt as f64;
+                y += 18.0 * dt as f64;
+            }
+            st.last_trace.blend
+        };
+        let pitch_30 = Vec3::new(0.0, 30.0_f32.to_radians().cos(), 30.0_f32.to_radians().sin());
+        let side_60 = Vec3::new(60.0_f32.to_radians().sin(), 60.0_f32.to_radians().cos(), 0.0);
+        assert!(run(Some(false), pitch_30) > 0.95);
+        assert!(run(Some(true), pitch_30) < 0.25);
+        assert!(run(Some(false), side_60) < 0.05);
     }
 }

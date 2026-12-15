@@ -205,6 +205,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     }
 
     let (game_ms, time_step) = unsafe { game::game_time(base) };
+
     let dt_game = match rt.last_game_ms {
         None => {
             rt.last_game_ms = Some(game_ms);
@@ -245,9 +246,15 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         let zoom_x = cam.add(game::CAM_ZOOM_X_AT).cast::<f32>().read_unaligned();
         let aiming = veh.armed || (0.05..0.95).contains(&zoom_x);
 
+        const LOOK_RECENT_MS: u32 = 2500;
+        let looked_recently = game::look_input(base, cam)
+            .map(|l| l.active || (l.last_ms != 0 && game_ms.wrapping_sub(l.last_ms) < LOOK_RECENT_MS));
+
         rt.physics.set_bike_peek_scale(veh.bike_peek_scale);
         rt.physics.set_gearbox(veh.gearbox);
         rt.physics.set_phone(game::phone_active(base));
+        rt.physics.set_director_weight(veh.director_weight);
+        rt.physics.set_looked_recently(looked_recently);
         let off = rt.physics.step(
             veh_ptr,
             veh_pose,
