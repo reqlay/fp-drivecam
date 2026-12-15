@@ -80,11 +80,17 @@ const TRANS_THROTTLE_OFF: u64 = 0x70;
 const TRANS_GEAR_OFF: u64 = 0xd4;
 const TRANS_NEXT_GEAR_OFF: u64 = 0xdc;
 const TRANS_FIRST_GEAR_OFF: u64 = 0xf8;
+const PED_COMP_EQUIPPED: usize = 0x19;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
-const PED_COMP_WEAPON: usize = 0x4b;
-const PED_WEAPON_HASH_OFF: u64 = 0x1714;
-const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
+const PED_EQUIPPED_HAND_SLOTS: [u64; 2] = [0x90, 0xb8];
+const EQUIP_SLOT_ITEM_OFF: u64 = 0x20;
+const EQUIP_ITEM_WEAPON_OFF: u64 = 0x28;
+const WEAPON_INFO_OFF: u64 = 0x10;
+const WEAPON_INFO_NON_WEAPON_BYTE_OFF: u64 = 0x34f;
+const WEAPON_INFO_NON_WEAPON_BIT: u8 = 0x20;
+const WEAPON_INFO_UNARMED_BYTE_OFF: u64 = 0x351;
+const WEAPON_INFO_UNARMED_BIT: u8 = 0x80;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
 
@@ -456,15 +462,38 @@ unsafe fn gearbox(base: usize, veh: u64) -> Option<Gearbox> {
     }
 }
 
-unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
+unsafe fn hand_slot_is_armed(slot: u64) -> bool {
     unsafe {
-        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_WEAPON) else {
-            return false;
-        };
-        if elem_size < PED_WEAPON_HASH_OFF + 4 {
+        if !ptr_ok(slot) {
             return false;
         }
-        read::<u32>(comp + PED_WEAPON_HASH_OFF).is_some_and(|hash| hash != 0 && hash != WEAPON_UNARMED_HASH)
+        let Some(item) = read::<u64>(slot + EQUIP_SLOT_ITEM_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(weapon) = read::<u64>(item + EQUIP_ITEM_WEAPON_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(info) = read::<u64>(weapon + WEAPON_INFO_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(unarmed) = read::<u8>(info + WEAPON_INFO_UNARMED_BYTE_OFF) else {
+            return false;
+        };
+        let Some(non_weapon) = read::<u8>(info + WEAPON_INFO_NON_WEAPON_BYTE_OFF) else {
+            return false;
+        };
+        (unarmed & WEAPON_INFO_UNARMED_BIT) == 0 && (non_weapon & WEAPON_INFO_NON_WEAPON_BIT) == 0
+    }
+}
+
+unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
+    unsafe {
+        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_EQUIPPED) else {
+            return false;
+        };
+        PED_EQUIPPED_HAND_SLOTS.iter().any(|&off| {
+            elem_size >= off + 8 && read::<u64>(comp + off).is_some_and(|slot| hand_slot_is_armed(slot))
+        })
     }
 }
 
