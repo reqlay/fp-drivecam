@@ -590,10 +590,22 @@ impl ConfigWatcher {
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
         let value = if active { "true" } else { "false" };
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| set_ini_value(&text, "drivecam_active", value))
-            .is_some_and(|updated| fs::write(&self.path, updated).is_ok())
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return false;
+        };
+        let Some(updated) = set_ini_value(&text, "drivecam_active", value) else {
+            return false;
+        };
+        if updated == text {
+            return true;
+        }
+        if fs::write(&self.path, updated).is_err() {
+            return false;
+        }
+        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
+            self.mtime = Some(mtime);
+        }
+        true
     }
 
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
@@ -898,5 +910,31 @@ mod tests {
         // Intentionally setting 0.8 on an already-migrated v0.5.0 INI is never overwritten
         let v05_manual_08 = migrated.replace("lateral_roll_deg_per_g = -0.5", "lateral_roll_deg_per_g = 0.8");
         assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
+    }
+
+    #[test]
+    fn persist_drivecam_active_updates_mtime_and_avoids_self_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "fp-drivecam-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let ini_path = dir.join("fp-drivecam.ini");
+        let _ = fs::remove_file(&ini_path);
+
+        let mut watcher = ConfigWatcher::new(ini_path.clone());
+        assert!(watcher.current.drivecam_active);
+        watcher.mtime = Some(SystemTime::UNIX_EPOCH);
+        assert!(watcher.persist_drivecam_active(false));
+        assert!(!watcher.current.drivecam_active);
+
+        let after_poll = Instant::now() + std::time::Duration::from_secs(2);
+        assert!(!watcher.reload_if_changed(after_poll, false));
+
+        let text = fs::read_to_string(&ini_path).expect("ini should exist");
+        assert!(!DriveCamConfig::parse(&text).drivecam_active);
+
+        let _ = fs::remove_file(&ini_path);
+        let _ = fs::remove_dir(&dir);
     }
 }
