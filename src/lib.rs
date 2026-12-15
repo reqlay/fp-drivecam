@@ -20,7 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetMo
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 use crate::config::ConfigWatcher;
-use crate::physics::{DriveCamState, Vec3, apply_offset};
+use crate::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -30,9 +30,12 @@ static AIRCRAFT_ENABLED: AtomicBool = AtomicBool::new(true);
 static DRIVECAM_ACTIVE: AtomicBool = AtomicBool::new(true);
 static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
+static ORIG_FP_ANCHOR_UPDATE: AtomicUsize = AtomicUsize::new(0);
 struct Runtime {
     config: ConfigWatcher,
     physics: DriveCamState,
+    eye: EyeOffsetState,
+    last_eye_frame: Option<Instant>,
     start: Instant,
     last_frame: Option<Instant>,
     last_game_ms: Option<u32>,
@@ -157,6 +160,85 @@ unsafe extern "C" fn on_view_state_cycle_check(_vs: *mut u8, _xmm0: *mut f32) {
     }
 }
 
+fn step_game_dt(last_ms: &mut Option<u32>, game_ms: u32, time_step: f32) -> f32 {
+    match *last_ms {
+        None => {
+            *last_ms = Some(game_ms);
+            if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                0.016
+            }
+        }
+        Some(prev_ms) if game_ms == prev_ms => 0.0,
+        Some(prev_ms) => {
+            *last_ms = Some(game_ms);
+            let delta_ms = game_ms.wrapping_sub(prev_ms);
+            if delta_ms > 350 {
+                1.0
+            } else if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                delta_ms as f32 * 0.001
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn on_fp_anchor_update(comp: *mut u8) {
+    let orig_addr = ORIG_FP_ANCHOR_UPDATE.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let orig = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8)>(orig_addr) };
+    unsafe { orig(comp) };
+
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 || !unsafe { game::is_fp_anchor_component(base, comp) } {
+        return;
+    }
+    let Some(rt_lock) = RUNTIME.get() else {
+        return;
+    };
+    let Ok(mut rt) = rt_lock.try_lock() else {
+        return;
+    };
+    let cfg = rt.config.current;
+    if !cfg.enabled {
+        rt.eye.reset();
+        rt.last_eye_frame = None;
+        return;
+    }
+    let Some(seat) = (unsafe { game::active_vehicle_seat(base, cfg.aircraft_enabled) }) else {
+        rt.eye.reset();
+        rt.last_eye_frame = None;
+        return;
+    };
+    let (fwd_m, up_m) = if seat.paused {
+        rt.last_eye_frame = None;
+        rt.eye.current()
+    } else {
+        let now = Instant::now();
+        let dt_wall = rt
+            .last_eye_frame
+            .map_or(0.016, |prev| now.saturating_duration_since(prev).as_secs_f32());
+        if rt.last_eye_frame.is_none() || dt_wall >= 0.001 {
+            rt.last_eye_frame = Some(now);
+        }
+        let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
+        let keep = if active { rt.physics.eye_keep } else { 0.0 };
+        let (base_fwd, base_up) = cfg.eye_offset(seat.class);
+        rt.eye.step(seat.ptr, base_fwd, base_up, keep, dt_wall)
+    };
+    if fwd_m.abs() > 1e-5 || up_m.abs() > 1e-5 {
+        let delta = seat.pose.fwd.scale(fwd_m).add(seat.pose.up.scale(up_m));
+        unsafe {
+            game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_CUR_POS_OFF), delta);
+            game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_TGT_POS_OFF), delta);
+        }
+    }
+}
+
 unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base == 0 || !game::ptr_ok(cam as u64) {
@@ -205,29 +287,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     }
 
     let (game_ms, time_step) = unsafe { game::game_time(base) };
-
-    let dt_game = match rt.last_game_ms {
-        None => {
-            rt.last_game_ms = Some(game_ms);
-            if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
-                time_step
-            } else {
-                0.016
-            }
-        }
-        Some(prev_ms) if game_ms == prev_ms => 0.0,
-        Some(prev_ms) => {
-            rt.last_game_ms = Some(game_ms);
-            let delta_ms = game_ms.wrapping_sub(prev_ms);
-            if delta_ms > 350 {
-                1.0
-            } else if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
-                time_step
-            } else {
-                delta_ms as f32 * 0.001
-            }
-        }
-    };
+    let dt_game = step_game_dt(&mut rt.last_game_ms, game_ms, time_step);
     let effective_wall = if dt_game > 0.35 { 1.0 } else { dt_wall };
 
     unsafe {
@@ -397,6 +457,8 @@ fn init_thread(dir: PathBuf) {
     let _ = RUNTIME.set(Mutex::new(Runtime {
         config: watcher,
         physics: DriveCamState::default(),
+        eye: EyeOffsetState::default(),
+        last_eye_frame: None,
         start: Instant::now(),
         last_frame: None,
         last_game_ms: None,
@@ -456,6 +518,14 @@ fn init_thread(dir: PathBuf) {
         match (r1, r2, r3) {
             (Ok(_), Ok(_), Ok(())) => log_line("fp-drivecam: 1P vehicle toggle prompt enabled (1/2 Standard, 2/2 DriveCam)"),
             (a, b, c) => log_line(&format!("fp-drivecam: 1P toggle prompt partial/failed: can_act={a:?} label={b:?} cycle={c:?}")),
+        }
+
+        let anchor_slot = base + game::CAM_FP_ANCHOR_UPDATE_SLOT;
+        let anchor_orig = base + game::CAM_FP_ANCHOR_UPDATE_ORIG;
+        ORIG_FP_ANCHOR_UPDATE.store(anchor_orig, Ordering::Release);
+        match hook::install_vtable_hook(anchor_slot, anchor_orig, on_fp_anchor_update as *const () as usize) {
+            Ok(_) => log_line("fp-drivecam: 1P seat eye offset hook enabled"),
+            Err(e) => log_line(&format!("fp-drivecam: 1P seat eye offset hook failed: {e}")),
         }
     }
 }

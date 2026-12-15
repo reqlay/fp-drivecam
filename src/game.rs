@@ -47,6 +47,12 @@ pub const CAM_FWD_AT: usize = 0x30;
 pub const CAM_UP_AT: usize = 0x40;
 pub const CAM_POS_AT: usize = 0x50;
 pub const CAM_ZOOM_X_AT: usize = 0x1b20;
+const CAM_FP_VTABLE: usize = 0x065b_5f10;
+const CAM_FP_ANCHOR_OFF: u64 = 0x920;
+pub const CAM_FP_ANCHOR_UPDATE_SLOT: usize = 0x065b_88c8;
+pub const CAM_FP_ANCHOR_UPDATE_ORIG: usize = 0x020b_7ac0;
+pub const CAM_FP_ANCHOR_CUR_POS_OFF: usize = 0x10;
+pub const CAM_FP_ANCHOR_TGT_POS_OFF: usize = 0x60;
 const CAM_LOOK_HELPER_OFF: u64 = 0x1080;
 const CAM_LOOK_HELPER_VTABLE: usize = 0x065b_8c00;
 const CAM_LOOK_LAST_MS_AT: u64 = 0x1b80;
@@ -314,6 +320,74 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct VehicleSeat {
+    pub ptr: u64,
+    pub class: VehicleClass,
+    pub pose: Pose,
+    pub paused: bool,
+}
+
+/// Returns the active vehicle seat without reading weapon or gearbox state, preserving pause state so callers can hold offsets.
+pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option<VehicleSeat> {
+    unsafe {
+        let director_weight = gameplay_director_weight(base);
+        if director_weight <= 0.001 {
+            return None;
+        }
+        let paused = !in_play(base);
+        let (veh, _, _, class) = player_vehicle_raw(base, include_aircraft)?;
+        let pose = read_entity_pose(veh)?;
+        Some(VehicleSeat { ptr: veh, class, pose, paused })
+    }
+}
+
+/// Returns true when `comp` is the embedded anchor component (`+0x920`) inside a `camFirstPerson` instance.
+pub unsafe fn is_fp_anchor_component(base: usize, comp: *const u8) -> bool {
+    unsafe {
+        let comp_ptr = comp as u64;
+        if !ptr_ok(comp_ptr) {
+            return false;
+        }
+        let cam_ptr = comp_ptr - CAM_FP_ANCHOR_OFF;
+        ptr_ok(cam_ptr) && read::<u64>(cam_ptr) == Some((base + CAM_FP_VTABLE) as u64)
+    }
+}
+
+/// Adds a world-space delta to a packed 32 m sector position `(lx, ly, z, [sec_x, sec_y])`.
+pub fn add_packed_pos_offset(pos: [f32; 3], sec: [i16; 2], delta: Vec3) -> ([f32; 3], [i16; 2]) {
+    let x = pos[0] + delta.x;
+    let y = pos[1] + delta.y;
+    let z = pos[2] + delta.z;
+    let qx = (x / SECTOR_SIZE_M as f32).trunc();
+    let qy = (y / SECTOR_SIZE_M as f32).trunc();
+    let rx = x - qx * SECTOR_SIZE_M as f32;
+    let ry = y - qy * SECTOR_SIZE_M as f32;
+    ([rx, ry, z], [sec[0].wrapping_add(qx as i16), sec[1].wrapping_add(qy as i16)])
+}
+
+/// Shifts a packed 32 m sector position in place by `delta`.
+pub unsafe fn shift_packed_pos(addr: *mut u8, delta: Vec3) {
+    unsafe {
+        let p = addr as u64;
+        if !ptr_ok(p) || !delta.is_finite() {
+            return;
+        }
+        let Some(pos) = read::<[f32; 3]>(p) else {
+            return;
+        };
+        if !pos[0].is_finite() || !pos[1].is_finite() || !pos[2].is_finite() {
+            return;
+        }
+        let Some(sec) = read::<[i16; 2]>(p + 12) else {
+            return;
+        };
+        let (new_pos, new_sec) = add_packed_pos_offset(pos, sec, delta);
+        addr.cast::<[f32; 3]>().write_unaligned(new_pos);
+        addr.add(12).cast::<[i16; 2]>().write_unaligned(new_sec);
+    }
+}
+
 pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<ActiveVehicle> {
     unsafe {
         let director_weight = gameplay_director_weight(base);
@@ -348,6 +422,12 @@ unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u3
         if !in_play(base) {
             return None;
         }
+        player_vehicle_raw(base, include_aircraft)
+    }
+}
+
+unsafe fn player_vehicle_raw(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
+    unsafe {
         let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
         if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
             return None;
@@ -695,5 +775,37 @@ unsafe fn bike_peek_scale(veh: u64) -> f32 {
         CACHED_SCALE.store(scale.to_bits(), Ordering::Relaxed);
         CACHED_BOUND.store(bound, Ordering::Release);
         scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_pos_offset_wraps_and_conserves_world_position() {
+        let unpack = |p: [f32; 3], s: [i16; 2]| {
+            [
+                p[0] as f64 + (s[0] as f64) * SECTOR_SIZE_M,
+                p[1] as f64 + (s[1] as f64) * SECTOR_SIZE_M,
+                p[2] as f64,
+            ]
+        };
+
+        let cases = [
+            ([31.9, -31.9, 10.0], [5, -3], Vec3::new(0.2, -0.2, 0.1), [6, -4]),
+            ([0.05, 0.05, 4.0], [10, -2], Vec3::new(-0.1, -0.1, 0.08), [10, -2]),
+            ([1.0, 2.0, 3.0], [0, 0], Vec3::new(0.0, 0.03, 0.08), [0, 0]),
+        ];
+        for (pos, sec, delta, want_sec) in cases {
+            let before = unpack(pos, sec);
+            let (new_pos, new_sec) = add_packed_pos_offset(pos, sec, delta);
+            let after = unpack(new_pos, new_sec);
+            assert_eq!(new_sec, want_sec);
+            assert!((after[0] - (before[0] + delta.x as f64)).abs() < 1e-4);
+            assert!((after[1] - (before[1] + delta.y as f64)).abs() < 1e-4);
+            assert!((after[2] - (before[2] + delta.z as f64)).abs() < 1e-4);
+            assert!(new_pos[0].abs() < SECTOR_SIZE_M as f32 && new_pos[1].abs() < SECTOR_SIZE_M as f32);
+        }
     }
 }

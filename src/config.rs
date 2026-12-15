@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use crate::game::VehicleClass;
+
 /// Side the head moves out to during a motorbike wheelie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekSide {
@@ -87,6 +89,16 @@ pub struct DriveCamConfig {
     pub shift_jolt_enabled: bool,
     /// Multiplier on the head's response to the drive cut and return of a gear change.
     pub shift_jolt_scale: f32,
+    pub car_eye_up_m: f32,
+    pub car_eye_fwd_m: f32,
+    pub bike_eye_up_m: f32,
+    pub bike_eye_fwd_m: f32,
+    pub quad_eye_up_m: f32,
+    pub quad_eye_fwd_m: f32,
+    pub boat_eye_up_m: f32,
+    pub boat_eye_fwd_m: f32,
+    pub aircraft_eye_up_m: f32,
+    pub aircraft_eye_fwd_m: f32,
     pub debug_log: bool,
     pub trace_csv: bool,
 }
@@ -161,6 +173,16 @@ impl Default for DriveCamConfig {
             accel_fov_smooth_secs: 0.25,
             shift_jolt_enabled: true,
             shift_jolt_scale: 1.0,
+            car_eye_up_m: 0.0,
+            car_eye_fwd_m: 0.0,
+            bike_eye_up_m: 0.075,
+            bike_eye_fwd_m: 0.025,
+            quad_eye_up_m: 0.075,
+            quad_eye_fwd_m: 0.0,
+            boat_eye_up_m: 0.050,
+            boat_eye_fwd_m: 0.020,
+            aircraft_eye_up_m: 0.0,
+            aircraft_eye_fwd_m: 0.0,
             debug_log: false,
             trace_csv: false,
         }
@@ -263,6 +285,16 @@ impl DriveCamConfig {
                 "accel_fov_smooth_secs" => if let Some(n) = parse_f32(0.05, 1.5) { cfg.accel_fov_smooth_secs = n; },
                 "shift_jolt_enabled" => if let Some(b) = parse_bool() { cfg.shift_jolt_enabled = b; },
                 "shift_jolt_scale" => if let Some(n) = parse_f32(0.0, 3.0) { cfg.shift_jolt_scale = n; },
+                "car_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.car_eye_up_m = n; },
+                "car_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.car_eye_fwd_m = n; },
+                "bike_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.bike_eye_up_m = n; },
+                "bike_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.bike_eye_fwd_m = n; },
+                "quad_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.quad_eye_up_m = n; },
+                "quad_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.quad_eye_fwd_m = n; },
+                "boat_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.boat_eye_up_m = n; },
+                "boat_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.boat_eye_fwd_m = n; },
+                "aircraft_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.aircraft_eye_up_m = n; },
+                "aircraft_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.aircraft_eye_fwd_m = n; },
                 "debug_log" => if let Some(b) = parse_bool() { cfg.debug_log = b; },
                 "trace_csv" => if let Some(b) = parse_bool() { cfg.trace_csv = b; },
                 _ => {}
@@ -278,6 +310,18 @@ impl DriveCamConfig {
             cfg.freelook_fade_end_deg = cfg.freelook_fade_start_deg + 5.0;
         }
         cfg
+    }
+
+    /// Returns `(forward_m, up_m)` seat eye offset for `class`.
+    pub fn eye_offset(&self, class: VehicleClass) -> (f32, f32) {
+        match class {
+            VehicleClass::Car => (self.car_eye_fwd_m, self.car_eye_up_m),
+            VehicleClass::Motorbike => (self.bike_eye_fwd_m, self.bike_eye_up_m),
+            VehicleClass::Bicycle => (0.0, 0.0),
+            VehicleClass::Quad => (self.quad_eye_fwd_m, self.quad_eye_up_m),
+            VehicleClass::Watercraft => (self.boat_eye_fwd_m, self.boat_eye_up_m),
+            VehicleClass::Plane | VehicleClass::Helicopter => (self.aircraft_eye_fwd_m, self.aircraft_eye_up_m),
+        }
     }
 
     pub fn default_ini() -> &'static str {
@@ -366,6 +410,18 @@ impl DriveCamConfig {
             "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
             "shift_jolt_enabled = true\n",
             "shift_jolt_scale = 1.0\n",
+            "\n",
+            "# First-person camera offsets in metres (up/down and forward/back)\n",
+            "car_eye_up_m = 0.000\n",
+            "car_eye_fwd_m = 0.000\n",
+            "bike_eye_up_m = 0.075\n",
+            "bike_eye_fwd_m = 0.025\n",
+            "quad_eye_up_m = 0.075\n",
+            "quad_eye_fwd_m = 0.000\n",
+            "boat_eye_up_m = 0.050\n",
+            "boat_eye_fwd_m = 0.020\n",
+            "aircraft_eye_up_m = 0.000\n",
+            "aircraft_eye_fwd_m = 0.000\n",
             "\n",
             "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
             "debug_log = false\n",
@@ -936,5 +992,48 @@ mod tests {
 
         let _ = fs::remove_file(&ini_path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn eye_offsets_parse_clamp_map_by_class_and_migrate() {
+        let def = DriveCamConfig::default();
+        assert!((def.bike_eye_up_m - 0.075).abs() < 1e-6);
+        assert_eq!(def.eye_offset(VehicleClass::Motorbike), (0.025, 0.075));
+        assert_eq!(def.eye_offset(VehicleClass::Bicycle), (0.0, 0.0));
+        assert_eq!(def.eye_offset(VehicleClass::Quad), (0.0, 0.075));
+        assert_eq!(def.eye_offset(VehicleClass::Car), (0.0, 0.0));
+
+        let parsed = DriveCamConfig::parse(concat!(
+            "bike_eye_up_m = 0.12\n",
+            "bike_eye_fwd_m = -0.04\n",
+            "car_eye_up_m = 9.0\n",
+            "quad_eye_fwd_m = -9.0\n",
+            "boat_eye_up_m = 9.0\n",
+            "aircraft_eye_fwd_m = -9.0\n",
+        ));
+        assert!((parsed.bike_eye_up_m - 0.12).abs() < 1e-6);
+        assert!((parsed.bike_eye_fwd_m + 0.04).abs() < 1e-6);
+        assert!((parsed.car_eye_up_m - 0.25).abs() < 1e-6);
+        assert!((parsed.quad_eye_fwd_m + 0.25).abs() < 1e-6);
+        assert!((parsed.boat_eye_up_m - 0.25).abs() < 1e-6);
+        assert!((parsed.aircraft_eye_fwd_m + 0.25).abs() < 1e-6);
+
+        let eye_section = concat!(
+            "# First-person camera offsets in metres (up/down and forward/back)\n",
+            "car_eye_up_m = 0.000\n",
+            "car_eye_fwd_m = 0.000\n",
+            "bike_eye_up_m = 0.075\n",
+            "bike_eye_fwd_m = 0.025\n",
+            "quad_eye_up_m = 0.075\n",
+            "quad_eye_fwd_m = 0.000\n",
+            "boat_eye_up_m = 0.050\n",
+            "boat_eye_fwd_m = 0.020\n",
+            "aircraft_eye_up_m = 0.000\n",
+            "aircraft_eye_fwd_m = 0.000\n",
+            "\n",
+        );
+        let v053 = DriveCamConfig::default_ini().replace(eye_section, "");
+        let migrated = DriveCamConfig::migrate_ini(&v053).expect("expected eye offset migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 }
