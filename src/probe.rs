@@ -53,13 +53,11 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// Registers the fault handler that lets `read` fail instead of crashing.
 pub fn install() -> bool {
     unsafe { !AddVectoredExceptionHandler(1, Some(on_fault)).is_null() }
 }
 
-/// Reads a `T` from an arbitrary address and returns `None` if any byte is unmapped.
-/// `T` must be valid for every bit pattern.
+/// T must be valid for every bit pattern.
 pub unsafe fn read<T: Copy>(at: u64) -> Option<T> {
     let mut out = MaybeUninit::<T>::uninit();
     let ok = unsafe { fp_probe_copy(out.as_mut_ptr().cast(), at as *const u8, size_of::<T>()) };

@@ -17,7 +17,6 @@ use windows_sys::Win32::System::Threading::{
     THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
-/// Receives the hooked call's `rsi` and the saved `xmm0` slot; a value written there reaches the original call.
 pub type CamFinalizeCallback = unsafe extern "C" fn(cam: *mut u8, xmm0: *mut f32);
 
 fn alloc_near(near: usize) -> Option<*mut u8> {

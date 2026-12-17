@@ -35,7 +35,6 @@ const GEAR_MIN_THROTTLE: f32 = 0.05;
 const GEAR_HOLD_SECS: f32 = 0.25;
 const GEAR_FADE_SECS: f32 = 0.3;
 const GEAR_SHIFT_MAX_SECS: f32 = 2.0;
-/// The title's first-person vehicle view at rest, vertical degrees.
 const FOV_BASE_DEG: f32 = 43.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -97,28 +96,23 @@ pub struct Pose {
     pub sector: [i16; 2],
 }
 
-/// Holds one frame's gearbox state and engine speed.
 #[derive(Clone, Copy, Debug)]
 pub struct Gearbox {
     pub gear: i32,
-    /// Gear being shifted into; equals `gear` outside a shift.
     pub next: i32,
     pub first: i32,
-    /// Driver throttle, 0..1; the gearbox holds it at 0 during a shift.
+    /// The gearbox holds it at 0 during a shift.
     pub throttle: f32,
     /// Engine angular velocity in rad/s.
     pub engine_speed: f32,
 }
 
-/// Records the forward acceleration a gear change will produce and the drive it cut.
 #[derive(Clone, Copy, Debug)]
 struct GearShift {
     expect_g: f32,
     drive_g: f32,
-    /// Engine speed before the cut.
     engine_speed: f32,
     secs: f32,
-    /// Time since the new gear engaged.
     engaged_secs: Option<f32>,
 }
 
@@ -154,7 +148,7 @@ pub struct CameraOffset {
     pub pitch_rad: f32,
     /// Positive right-ear down.
     pub roll_rad: f32,
-    /// Local `[right, forward, up]` in metres.
+    /// Local [right, forward, up] in metres.
     pub shift_local: Vec3,
 }
 
@@ -205,12 +199,10 @@ impl EyeOffsetState {
         self.up.reset();
     }
 
-    /// Returns the most recently stepped `(forward_m, up_m)` seat offset.
     pub fn current(&self) -> (f32, f32) {
         (self.fwd.val, self.up.val)
     }
 
-    /// Advances the seat eye offset for one frame, snapping on vehicle entry or gaps.
     pub fn step(&mut self, veh_id: u64, base_fwd: f32, base_up: f32, keep: f32, dt_wall: f32) -> (f32, f32) {
         if !base_fwd.is_finite() || !base_up.is_finite() || !keep.is_finite() || !dt_wall.is_finite() {
             return self.current();
@@ -323,7 +315,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Subtracts expected centripetal acceleration only when it aligns with `raw`,
+/// Subtracts expected centripetal acceleration only when it aligns with raw,
 /// clamping at zero so opposite-sign yaw or pitch lag does not add phantom acceleration.
 fn remove_centripetal(raw: f32, expected: f32) -> f32 {
     if raw * expected <= 0.0 {
@@ -335,8 +327,6 @@ fn remove_centripetal(raw: f32, expected: f32) -> f32 {
     }
 }
 
-/// Maps a motorbike's main chassis collision half-width to a wheelie
-/// side-peek scale so slim bikes peek less than wide faired bikes.
 pub fn bike_peek_scale_from_chassis_width(half_w: f32) -> f32 {
     let t = ((half_w - 0.23) / (0.33 - 0.23)).clamp(0.0, 1.0);
     (0.55 + 0.45 * t).clamp(0.55, 1.00)
@@ -400,9 +390,7 @@ pub struct DriveCamState {
     gear_shift: Option<GearShift>,
     gear_shown: Spring1D,
     gear_neck: ImpulseSpring1D,
-    /// Multiplier on the tangent of the half field of view; 1 leaves the title's view as it is.
     pub fov_scale: f32,
-    /// Seat eye-offset keep factor in `0..=1`; drops to `0` on free-look or aiming, stays `1` on phone.
     pub eye_keep: f32,
     pub last_speed_mps: f32,
     pub last_slip_deg: f32,
@@ -496,10 +484,7 @@ impl DriveCamState {
         self.looked_recently = looked;
     }
 
-    /// Moves the head to the acceleration a gear change is about to produce, before the measured motion shows it.
-    /// Returns the head's lead over the g-force pitch and shift, in g of forward acceleration.
     fn gear_lead_g(&mut self, a_fwd_g: f32, drive_g: f32, contact: f32, dt: f32, cfg: &DriveCamConfig) -> f32 {
-        // Tracks the acceleration the g-force pitch and shift springs currently show
         let shown_g = self.gear_shown.step(a_fwd_g, cfg.gforce_smooth_secs, dt);
         let now = self.gearbox.filter(|_| cfg.shift_jolt_enabled && contact > 0.0);
         let prev = std::mem::replace(&mut self.prev_gearbox, now);
@@ -1253,7 +1238,6 @@ impl DriveCamState {
     }
 }
 
-/// Returns the tangent multiplier that widens the title's first-person vehicle view by `extra_deg` vertical degrees.
 pub fn fov_tan_scale(extra_deg: f32) -> f32 {
     let half_tan = |deg: f32| (deg.to_radians() / 2.0).tan();
     let scale = half_tan((FOV_BASE_DEG + extra_deg).clamp(10.0, 120.0)) / half_tan(FOV_BASE_DEG);
@@ -2714,7 +2698,7 @@ mod tests {
         Gearbox { gear, next, first: 1, throttle, engine_speed }
     }
 
-    /// Drives a car straight from 10 m/s through `frames` of acceleration and gearbox state.
+    /// Drives a car straight from 10 m/s through frames of acceleration and gearbox state.
     /// Returns the pitch in degrees and the forward head shift of each frame.
     fn drive_geared(cfg: &DriveCamConfig, frames: &[(f32, Gearbox)]) -> Vec<(f32, f32)> {
         let mut st = DriveCamState::default();

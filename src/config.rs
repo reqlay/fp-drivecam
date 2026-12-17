@@ -8,10 +8,8 @@ use std::time::{Instant, SystemTime};
 
 use crate::game::VehicleClass;
 
-/// Side the head moves out to during a motorbike wheelie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekSide {
-    /// Follows the lean at the start of the wheelie, and goes left when the bike is upright.
     Lean,
     Left,
     Right,
@@ -49,7 +47,6 @@ pub struct DriveCamConfig {
     pub gforce_smooth_secs: f32,
     pub freelook_fade_start_deg: f32,
     pub freelook_fade_end_deg: f32,
-    /// Multiplier on the head's motion while the phone is up.
     pub phone_motion_scale: f32,
     pub bike_wheelie_level: f32,
     pub bike_stoppie_level: f32,
@@ -83,11 +80,9 @@ pub struct DriveCamConfig {
     pub accel_fov_enabled: bool,
     pub accel_fov_deg_per_g: f32,
     pub accel_fov_max_deg: f32,
-    /// Multiplier on the narrowing under braking.
     pub brake_fov_scale: f32,
     pub accel_fov_smooth_secs: f32,
     pub shift_jolt_enabled: bool,
-    /// Multiplier on the head's response to the drive cut and return of a gear change.
     pub shift_jolt_scale: f32,
     pub car_eye_up_m: f32,
     pub car_eye_fwd_m: f32,
@@ -324,7 +319,6 @@ impl DriveCamConfig {
         cfg
     }
 
-    /// Returns `(forward_m, up_m)` seat eye offset for `class`.
     pub fn eye_offset(&self, class: VehicleClass) -> (f32, f32) {
         match class {
             VehicleClass::Car => (self.car_eye_fwd_m, self.car_eye_up_m),
@@ -474,7 +468,6 @@ impl DriveCamConfig {
         let mut lines: Vec<String> = existing.lines().map(String::from).collect();
         let mut changed = false;
 
-        // One-time default update when upgrading a pre-v0.5.0 INI; leaves user-edited values and v0.5.0+ INIs alone
         let upgrading_to_v05 = !present.contains("brake_stop_rebound")
             && sections
                 .iter()
@@ -585,7 +578,6 @@ fn ini_key(raw: &str) -> Option<&str> {
     ini_key_val(raw).map(|(k, _)| k)
 }
 
-/// Rewrites the value of the last line setting `key` (the one `parse` honors) and keeps its trailing comment.
 fn set_ini_value(text: &str, key: &str, value: &str) -> Option<String> {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
@@ -662,7 +654,6 @@ impl ConfigWatcher {
         &self.path
     }
 
-    /// Records the in-game camera-cycle choice in the INI so it survives a restart.
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
         let value = if active { "true" } else { "false" };

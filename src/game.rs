@@ -10,7 +10,6 @@ use windows_sys::Win32::System::Memory::{
 use crate::physics::{Gearbox, Pose, Vec3};
 use crate::probe::read;
 
-// Build 1.0.2.1 RVAs and struct offsets
 const EXPECTED_SIZE_OF_IMAGE: u32 = 0x0b06_d000;
 pub const CAM_FINALIZE_CALL_SITE: usize = 0x0420_c5a1;
 pub const CAM_FINALIZE_CALL_TARGET: usize = 0x00fb_cf70;
@@ -70,7 +69,6 @@ const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
 const CAM_DIRECTOR_STACK_COUNT: usize = 0x098c_14f4;
 const CAM_DIRECTOR_STACK: usize = 0x098c_14f8;
 
-/// Holds the globals of one entity component store and the handle type it serves.
 struct CompStore {
     stride: usize,
     map: usize,
@@ -86,7 +84,6 @@ const VEH_COMP_TRANSMISSION: usize = 0x10;
 const VEH_COMP_POWERTRAIN: usize = 0x12;
 const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
 const POWER_ENGINES_OFF: u64 = 0xf0;
-// rad/s, written by the drivetrain solver
 const ENGINE_SPEED_OFF: u64 = 0x34;
 const TRANS_THROTTLE_OFF: u64 = 0x70;
 const TRANS_GEAR_OFF: u64 = 0xd4;
@@ -112,7 +109,6 @@ const ENTITY_TYPE_PED: u8 = 3;
 const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
-// CVehicle -> phInst (+0x38) -> phArchetype (+0x08) -> phBoundComposite (+0x20, type 6)
 const VEH_PH_INST_OFF: u64 = 0x38;
 const PH_INST_ARCH_OFF: u64 = 0x08;
 const PH_ARCH_BOUND_OFF: u64 = 0x20;
@@ -124,7 +120,6 @@ const PH_BOUND_MIN_OFF: u64 = 0x30;
 const PH_COMP_BOUNDS_OFF: u64 = 0x70;
 const PH_COMP_MAX_BOUNDS_OFF: u64 = 0x98;
 const PH_COMP_NUM_BOUNDS_OFF: u64 = 0x9a;
-// eVehicleType: 1 plane, 2 quadbike, 5 heli, 6 blimp, 7 bike, 8 bicycle, 9 boat/jetski, 10 kayak
 const VEH_TYPE_PLANE: u32 = 1;
 const VEH_TYPE_QUAD: u32 = 2;
 const VEH_TYPE_HELI: u32 = 5;
@@ -185,7 +180,6 @@ pub struct ActiveVehicle {
     pub gearbox: Option<Gearbox>,
 }
 
-// fwEntity Mat34V (+0x40..+0x7F); 32 m sector (i16, i16) packed at +0x7C..+0x7F
 const ENT_RIGHT_AT: u64 = 0x40;
 const ENT_FWD_AT: u64 = 0x50;
 const ENT_UP_AT: u64 = 0x60;
@@ -333,7 +327,6 @@ pub struct VehicleSeat {
     pub paused: bool,
 }
 
-/// Returns the active vehicle seat without reading weapon or gearbox state, preserving pause state so callers can hold offsets.
 pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option<VehicleSeat> {
     unsafe {
         let director_weight = gameplay_director_weight(base);
@@ -347,7 +340,6 @@ pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option
     }
 }
 
-/// Returns true when `comp` is the embedded anchor component (`+0x920`) inside a `camFirstPerson` instance.
 pub unsafe fn is_fp_anchor_component(base: usize, comp: *const u8) -> bool {
     unsafe {
         let comp_ptr = comp as u64;
@@ -359,7 +351,6 @@ pub unsafe fn is_fp_anchor_component(base: usize, comp: *const u8) -> bool {
     }
 }
 
-/// Adds a world-space delta to a packed 32 m sector position `(lx, ly, z, [sec_x, sec_y])`.
 pub fn add_packed_pos_offset(pos: [f32; 3], sec: [i16; 2], delta: Vec3) -> ([f32; 3], [i16; 2]) {
     let x = pos[0] + delta.x;
     let y = pos[1] + delta.y;
@@ -371,7 +362,6 @@ pub fn add_packed_pos_offset(pos: [f32; 3], sec: [i16; 2], delta: Vec3) -> ([f32
     ([rx, ry, z], [sec[0].wrapping_add(qx as i16), sec[1].wrapping_add(qy as i16)])
 }
 
-/// Shifts a packed 32 m sector position in place by `delta`.
 pub unsafe fn shift_packed_pos(addr: *mut u8, delta: Vec3) {
     unsafe {
         let p = addr as u64;
@@ -421,7 +411,6 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
     }
 }
 
-/// Returns the player's vehicle, ped handle, vehicle type and class while in gameplay in an eligible vehicle.
 unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
         if !in_play(base) {
@@ -520,7 +509,6 @@ unsafe fn gameplay_director_weight(base: usize) -> f32 {
     }
 }
 
-/// Reads `LookInputBlock` from `camFirstPerson`'s embedded look helper after verifying its vtable.
 pub unsafe fn look_input(base: usize, cam: *const u8) -> Option<LookInput> {
     unsafe {
         let cam_ptr = cam as u64;
@@ -609,7 +597,6 @@ unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> 
     unsafe { comp_with_size(base, &PED_COMPS, ped_handle, comp_id).map(|(c, _)| c) }
 }
 
-/// Reads the gearbox and the first engine's speed.
 unsafe fn gearbox(base: usize, veh: u64) -> Option<Gearbox> {
     unsafe {
         let handle = read::<u32>(veh + 0x9c)?;
@@ -783,8 +770,6 @@ unsafe fn composite_bound(veh: u64) -> Option<u64> {
     }
 }
 
-/// Reads the motorbike's main chassis collision child (excluding handlebars and
-/// visual mirrors) and returns a wheelie side-peek scale.
 unsafe fn bike_peek_scale(veh: u64) -> f32 {
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     static CACHED_BOUND: AtomicU64 = AtomicU64::new(0);
