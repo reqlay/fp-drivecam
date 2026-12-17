@@ -99,6 +99,10 @@ pub struct DriveCamConfig {
     pub boat_eye_fwd_m: f32,
     pub aircraft_eye_up_m: f32,
     pub aircraft_eye_fwd_m: f32,
+    pub first_person_enabled: bool,
+    pub fov_enabled: bool,
+    pub fov_on_foot_deg: f32,
+    pub fov_vehicle_deg: f32,
     pub debug_log: bool,
     pub trace_csv: bool,
 }
@@ -183,6 +187,10 @@ impl Default for DriveCamConfig {
             boat_eye_fwd_m: 0.020,
             aircraft_eye_up_m: 0.0,
             aircraft_eye_fwd_m: 0.0,
+            first_person_enabled: false,
+            fov_enabled: false,
+            fov_on_foot_deg: 84.0,
+            fov_vehicle_deg: 70.0,
             debug_log: false,
             trace_csv: false,
         }
@@ -295,6 +303,10 @@ impl DriveCamConfig {
                 "boat_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.boat_eye_fwd_m = n; },
                 "aircraft_eye_up_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.aircraft_eye_up_m = n; },
                 "aircraft_eye_fwd_m" => if let Some(n) = parse_f32(-0.25, 0.25) { cfg.aircraft_eye_fwd_m = n; },
+                "first_person_enabled" => if let Some(b) = parse_bool() { cfg.first_person_enabled = b; },
+                "fov_enabled" => if let Some(b) = parse_bool() { cfg.fov_enabled = b; },
+                "fov_on_foot_deg" => if let Some(n) = parse_f32(60.0, 150.0) { cfg.fov_on_foot_deg = n; },
+                "fov_vehicle_deg" => if let Some(n) = parse_f32(60.0, 150.0) { cfg.fov_vehicle_deg = n; },
                 "debug_log" => if let Some(b) = parse_bool() { cfg.debug_log = b; },
                 "trace_csv" => if let Some(b) = parse_bool() { cfg.trace_csv = b; },
                 _ => {}
@@ -326,7 +338,7 @@ impl DriveCamConfig {
 
     pub fn default_ini() -> &'static str {
         concat!(
-            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
+            "# fp-drivecam configuration (edits reload live in-game within 1 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
             "\n",
@@ -422,6 +434,14 @@ impl DriveCamConfig {
             "boat_eye_fwd_m = 0.020\n",
             "aircraft_eye_up_m = 0.000\n",
             "aircraft_eye_fwd_m = 0.000\n",
+            "\n",
+            "# Native first-person view: unlocks the title's own 1P/3P prompt\n",
+            "first_person_enabled = false\n",
+            "\n",
+            "# First-person base field of view, horizontal degrees at 16:9 (the title's own is about 84 on foot and 70 in vehicles)\n",
+            "fov_enabled = false\n",
+            "fov_on_foot_deg = 84.0\n",
+            "fov_vehicle_deg = 70.0\n",
             "\n",
             "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
             "debug_log = false\n",
@@ -664,11 +684,26 @@ impl ConfigWatcher {
         true
     }
 
+    pub fn read(path: &Path) -> Option<(SystemTime, DriveCamConfig)> {
+        let mtime = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+        let text = fs::read_to_string(path).ok()?;
+        Some((mtime, DriveCamConfig::parse(&text)))
+    }
+
+    pub fn adopt(&mut self, mtime: SystemTime, cfg: DriveCamConfig) -> bool {
+        if self.mtime == Some(mtime) {
+            return false;
+        }
+        self.current = cfg;
+        self.mtime = Some(mtime);
+        true
+    }
+
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
         if !force
             && self
                 .last_poll
-                .is_some_and(|prev| now.saturating_duration_since(prev).as_secs_f32() < 0.5)
+                .is_some_and(|prev| now.saturating_duration_since(prev).as_secs_f32() < 1.0)
         {
             return false;
         }
@@ -862,7 +897,7 @@ mod tests {
         let v05 = DriveCamConfig::default_ini().replace("drivecam_active = true\n", "");
         let migrated = DriveCamConfig::migrate_ini(&v05).expect("expected v0.5.0 migration");
         assert!(migrated.starts_with(concat!(
-            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
+            "# fp-drivecam configuration (edits reload live in-game within 1 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
             "\n",
@@ -1034,6 +1069,47 @@ mod tests {
         );
         let v053 = DriveCamConfig::default_ini().replace(eye_section, "");
         let migrated = DriveCamConfig::migrate_ini(&v053).expect("expected eye offset migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
+    }
+
+    #[test]
+    fn fov_keys_parse_clamp_and_migrate() {
+        let def = DriveCamConfig::default();
+        assert!(!def.fov_enabled);
+        assert_eq!((def.fov_on_foot_deg, def.fov_vehicle_deg), (84.0, 70.0));
+
+        let parsed = DriveCamConfig::parse("fov_enabled = true\nfov_on_foot_deg = 110\nfov_vehicle_deg = 120\n");
+        assert!(parsed.fov_enabled);
+        assert_eq!((parsed.fov_on_foot_deg, parsed.fov_vehicle_deg), (110.0, 120.0));
+        let clamped = DriveCamConfig::parse("fov_on_foot_deg = 10\nfov_vehicle_deg = 400\n");
+        assert_eq!((clamped.fov_on_foot_deg, clamped.fov_vehicle_deg), (60.0, 150.0));
+
+        let fov_section = concat!(
+            "# First-person base field of view, horizontal degrees at 16:9 (the title's own is about 84 on foot and 70 in vehicles)\n",
+            "fov_enabled = false\n",
+            "fov_on_foot_deg = 84.0\n",
+            "fov_vehicle_deg = 70.0\n",
+            "\n",
+        );
+        let without = DriveCamConfig::default_ini().replace(fov_section, "");
+        assert_ne!(without, DriveCamConfig::default_ini());
+        let migrated = DriveCamConfig::migrate_ini(&without).expect("expected fov migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
+    }
+
+    #[test]
+    fn first_person_key_parses_and_migrates() {
+        assert!(!DriveCamConfig::default().first_person_enabled);
+        assert!(DriveCamConfig::parse("first_person_enabled = true\n").first_person_enabled);
+
+        let section = concat!(
+            "# Native first-person view: unlocks the title's own 1P/3P prompt\n",
+            "first_person_enabled = false\n",
+            "\n",
+        );
+        let without = DriveCamConfig::default_ini().replace(section, "");
+        assert_ne!(without, DriveCamConfig::default_ini());
+        let migrated = DriveCamConfig::migrate_ini(&without).expect("expected first-person migration");
         assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 }

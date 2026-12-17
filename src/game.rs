@@ -104,6 +104,7 @@ const WEAPON_INFO_NON_WEAPON_BIT: u8 = 0x20;
 const WEAPON_INFO_UNARMED_BYTE_OFF: u64 = 0x351;
 const WEAPON_INFO_UNARMED_BIT: u8 = 0x80;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
+const PED_CHANGING_SEAT_BIT: u32 = 0x0010_0000;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
 
 const ENTITY_TYPE_VEHICLE: u8 = 2;
@@ -299,6 +300,10 @@ pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) 
 }
 
 pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
+    unsafe { prompt_fired(base, CAM_CYCLE_PROMPT_HASH) || prompt_fired(base, CAM_CYCLE_ALT_PROMPT_HASH) }
+}
+
+pub unsafe fn prompt_fired(base: usize, hash: u32) -> bool {
     unsafe {
         let mgr = ((base + PROMPT_MGR_GLOBAL) as *const u64).read_unaligned();
         if !ptr_ok(mgr) {
@@ -316,7 +321,7 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
         let f = std::mem::transmute::<usize, extern "C" fn(u32, u64, u32) -> u8>(
             base + VIEW_STATE_CYCLE_CHECK_TARGET,
         );
-        f(count, list, CAM_CYCLE_PROMPT_HASH) != 0 || f(count, list, CAM_CYCLE_ALT_PROMPT_HASH) != 0
+        f(count, list, hash) != 0
     }
 }
 
@@ -426,6 +431,26 @@ unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u3
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerSeat {
+    pub in_vehicle: bool,
+    pub changing: bool,
+}
+
+pub unsafe fn player_seat(base: usize) -> Option<PlayerSeat> {
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
+            return None;
+        }
+        let handle = read::<u32>(player + 0x9c)?;
+        let changing = ped_comp(base, handle, PED_COMP_VEHICLE)
+            .and_then(|comp| read::<u32>(comp + 0x10))
+            .is_some_and(|flags| flags & PED_CHANGING_SEAT_BIT != 0);
+        Some(PlayerSeat { in_vehicle: vehicle_ped_is_in(base, handle).is_some(), changing })
+    }
+}
+
 unsafe fn player_vehicle_raw(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
         let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
@@ -459,15 +484,18 @@ unsafe fn in_play(base: usize) -> bool {
     }
 }
 
-unsafe fn gameplay_dominant(base: usize) -> bool {
+pub unsafe fn gameplay_dominant(base: usize) -> bool {
     unsafe {
         let dom = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
-        let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        let gp = gameplay_director(base);
         ptr_ok(gp) && dom == gp
     }
 }
 
-/// Returns the gameplay director's composite render weight in `0..=1` from the finalized director stack.
+pub unsafe fn gameplay_director(base: usize) -> u64 {
+    unsafe { ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned() }
+}
+
 unsafe fn gameplay_director_weight(base: usize) -> f32 {
     unsafe {
         let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
