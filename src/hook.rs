@@ -189,8 +189,11 @@ unsafe fn branch_to_thunk(site: usize, opcode: u8, thunk: &[u8]) -> Result<(), S
 
 unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), String> {
     unsafe {
+        // Threads stop first so nothing can undo the unprotect
+        let frozen = Frozen::outside(at..at + bytes.len());
         let mut old = 0u32;
         if VirtualProtect(at as *const _, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            drop(frozen);
             return Err(format!("VirtualProtect(RWX) at {at:#x} failed"));
         }
         let qword = at & !7;
@@ -200,7 +203,6 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), String> {
             v[at - qword..at - qword + bytes.len()].copy_from_slice(bytes);
             cell.store(u64::from_le_bytes(v), Ordering::Release);
         } else {
-            let _frozen = Frozen::outside(at..at + bytes.len());
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
         }
         VirtualProtect(at as *const _, bytes.len(), old, &mut old);
@@ -299,12 +301,38 @@ pub unsafe fn install_vtable_hook(
         ));
     }
     unsafe {
+        let frozen = Frozen::outside(slot..slot + 8);
         let mut old = 0u32;
         if VirtualProtect(slot as *const _, 8, PAGE_READWRITE, &mut old) == 0 {
+            drop(frozen);
             return Err("VirtualProtect(RW) on vtable slot failed".to_owned());
         }
         (slot as *mut usize).write_unaligned(replacement);
         VirtualProtect(slot as *const _, 8, old, &mut old);
     }
     Ok(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn patch_survives_another_thread_reprotecting_the_page() {
+        let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut old = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    unsafe { VirtualProtect(page as *const _, 4096, PAGE_EXECUTE_READ, &mut old) };
+                }
+            });
+            for i in 0..200u8 {
+                unsafe { write_code(page + 6, &[i; 4]).unwrap() };
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
 }
