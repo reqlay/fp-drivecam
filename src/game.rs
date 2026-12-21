@@ -238,20 +238,19 @@ pub fn find_title_base() -> Option<usize> {
 }
 
 fn is_build_1_0_2_1_at(base: usize) -> bool {
+    // Other threads can free or reprotect the region after the query that found it
     unsafe {
-        let hdr = base as *const u8;
-        if hdr.read() != b'M' || hdr.add(1).read() != b'Z' {
+        let hdr = base as u64;
+        if read::<[u8; 2]>(hdr) != Some(*b"MZ") {
             return false;
         }
-        let pe_off = hdr.add(0x3c).cast::<u32>().read_unaligned() as usize;
-        if pe_off < 0x40 || pe_off + 0x60 > 0x1000 {
+        let Some(pe_off) = read::<u32>(hdr + 0x3c).map(u64::from) else {
+            return false;
+        };
+        if !(0x40..=0xfa0).contains(&pe_off) || read::<u32>(hdr + pe_off) != Some(0x0000_4550) {
             return false;
         }
-        if hdr.add(pe_off).cast::<u32>().read_unaligned() != 0x0000_4550 {
-            return false;
-        }
-        let size_of_image = hdr.add(pe_off + 24 + 56).cast::<u32>().read_unaligned();
-        if size_of_image != EXPECTED_SIZE_OF_IMAGE {
+        if read::<u32>(hdr + pe_off + 24 + 56) != Some(EXPECTED_SIZE_OF_IMAGE) {
             return false;
         }
     }
@@ -265,8 +264,7 @@ fn is_build_1_0_2_1_at(base: usize) -> bool {
     if !exec_ok {
         return false;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
-    bytes == CAM_FINALIZE_CALL_BYTES
+    unsafe { read::<[u8; 5]>(site as u64) == Some(CAM_FINALIZE_CALL_BYTES) }
 }
 
 pub unsafe fn game_time(base: usize) -> (u32, f32) {
@@ -794,6 +792,45 @@ unsafe fn bike_peek_scale(veh: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree, VirtualProtect,
+    };
+
+    #[test]
+    fn build_check_accepts_the_image_and_survives_unreadable_headers() {
+        assert!(crate::probe::install());
+        unsafe {
+            let image = VirtualAlloc(std::ptr::null(), EXPECTED_SIZE_OF_IMAGE as usize, MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!image.is_null());
+            let base = image as usize;
+            let commit = |at: usize| VirtualAlloc(at as *const _, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            let page = commit(base).cast::<u8>();
+            let site = commit(base + CAM_FINALIZE_CALL_SITE).cast::<u8>();
+            assert!(!page.is_null() && !site.is_null());
+
+            const PE_OFF: usize = 0x80;
+            page.cast::<[u8; 2]>().write(*b"MZ");
+            page.add(0x3c).cast::<u32>().write(PE_OFF as u32);
+            page.add(PE_OFF).cast::<u32>().write(0x0000_4550);
+            let size = page.add(PE_OFF + 24 + 56).cast::<u32>();
+            size.write(EXPECTED_SIZE_OF_IMAGE);
+            let call = (base + CAM_FINALIZE_CALL_SITE) as *mut [u8; 5];
+            call.write_unaligned(CAM_FINALIZE_CALL_BYTES);
+            assert!(is_build_1_0_2_1_at(base));
+
+            call.write_unaligned([0x90; 5]);
+            assert!(!is_build_1_0_2_1_at(base));
+            call.write_unaligned(CAM_FINALIZE_CALL_BYTES);
+            size.write(EXPECTED_SIZE_OF_IMAGE - 0x1000);
+            assert!(!is_build_1_0_2_1_at(base));
+
+            let mut old = 0;
+            assert_ne!(VirtualProtect(image, 0x1000, PAGE_NOACCESS, &mut old), 0);
+            assert!(!is_build_1_0_2_1_at(base));
+            VirtualFree(image, 0, MEM_RELEASE);
+            assert!(!is_build_1_0_2_1_at(base));
+        }
+    }
 
     #[test]
     fn packed_pos_offset_wraps_and_conserves_world_position() {

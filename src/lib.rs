@@ -518,6 +518,10 @@ fn init_thread(dir: PathBuf) {
     }));
     log_line(&format!("fp-drivecam: loaded (config: {})", ini.display()));
 
+    if !probe::install() {
+        log_line("fp-drivecam: fault handler registration failed");
+        return;
+    }
     let deadline = Instant::now() + Duration::from_secs(120);
     let base = loop {
         if let Some(b) = game::find_title_base() {
@@ -530,10 +534,6 @@ fn init_thread(dir: PathBuf) {
         std::thread::sleep(Duration::from_millis(100));
     };
 
-    if !probe::install() {
-        log_line("fp-drivecam: fault handler registration failed");
-        return;
-    }
     TITLE_BASE.store(base, Ordering::Release);
     let site = base + game::CAM_FINALIZE_CALL_SITE;
     let target = base + game::CAM_FINALIZE_CALL_TARGET;
