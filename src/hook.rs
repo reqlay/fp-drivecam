@@ -211,6 +211,10 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// GetThreadContext fails unless its buffer is 16-byte aligned, which CONTEXT does not declare.
+#[repr(C, align(16))]
+struct AlignedContext(CONTEXT);
+
 struct Frozen(Vec<HANDLE>);
 
 impl Frozen {
@@ -249,9 +253,9 @@ impl Frozen {
     /// Reading the context also waits for each suspension to take effect.
     fn any_inside(&self, range: &std::ops::Range<usize>) -> bool {
         self.0.iter().any(|&h| unsafe {
-            let mut ctx: CONTEXT = std::mem::zeroed();
-            ctx.ContextFlags = CONTEXT_CONTROL_AMD64;
-            GetThreadContext(h, &mut ctx) != 0 && range.contains(&(ctx.Rip as usize))
+            let mut ctx: AlignedContext = std::mem::zeroed();
+            ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+            GetThreadContext(h, &mut ctx.0) != 0 && range.contains(&(ctx.0.Rip as usize))
         })
     }
 }
@@ -316,7 +320,7 @@ pub unsafe fn install_vtable_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
 
     #[test]
     fn patch_survives_another_thread_reprotecting_the_page() {
@@ -333,6 +337,28 @@ mod tests {
                 unsafe { write_code(page + 6, &[i; 4]).unwrap() };
             }
             stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
+    fn a_frozen_thread_reports_where_it_stopped() {
+        let stop = AtomicBool::new(false);
+        let id = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                id.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+                while !stop.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+            while id.load(Ordering::Acquire) == 0 {
+                std::hint::spin_loop();
+            }
+            let frozen = Frozen::suspend(&[id.load(Ordering::Acquire)]);
+            let found = frozen.any_inside(&(0..usize::MAX));
+            drop(frozen);
+            stop.store(true, Ordering::Relaxed);
+            assert!(found);
         });
     }
 }
