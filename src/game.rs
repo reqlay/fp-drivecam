@@ -319,7 +319,6 @@ pub unsafe fn prompt_fired(base: usize, hash: u32) -> bool {
 
 #[derive(Clone, Copy)]
 pub struct VehicleSeat {
-    pub ptr: u64,
     pub class: VehicleClass,
     pub pose: Pose,
     pub paused: bool,
@@ -334,7 +333,7 @@ pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option
         let paused = !in_play(base);
         let (veh, _, _, class) = player_vehicle_raw(base, include_aircraft)?;
         let pose = read_entity_pose(veh)?;
-        Some(VehicleSeat { ptr: veh, class, pose, paused })
+        Some(VehicleSeat { class, pose, paused })
     }
 }
 

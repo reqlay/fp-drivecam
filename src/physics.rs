@@ -36,6 +36,7 @@ const GEAR_HOLD_SECS: f32 = 0.25;
 const GEAR_FADE_SECS: f32 = 0.3;
 const GEAR_SHIFT_MAX_SECS: f32 = 2.0;
 const FOV_BASE_DEG: f32 = 43.0;
+const FOV_GATE_SECS: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
@@ -187,14 +188,12 @@ const EYE_SPRING_SECS: f32 = 0.09;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EyeOffsetState {
-    veh_id: Option<u64>,
     fwd: Spring1D,
     up: Spring1D,
 }
 
 impl EyeOffsetState {
     pub fn reset(&mut self) {
-        self.veh_id = None;
         self.fwd.reset();
         self.up.reset();
     }
@@ -203,13 +202,12 @@ impl EyeOffsetState {
         (self.fwd.val, self.up.val)
     }
 
-    pub fn step(&mut self, veh_id: u64, base_fwd: f32, base_up: f32, keep: f32, dt_wall: f32) -> (f32, f32) {
+    pub fn step(&mut self, base_fwd: f32, base_up: f32, keep: f32, dt_wall: f32) -> (f32, f32) {
         if !base_fwd.is_finite() || !base_up.is_finite() || !keep.is_finite() || !dt_wall.is_finite() {
             return self.current();
         }
         let keep = keep.clamp(0.0, 1.0);
-        if dt_wall > RESET_GAP_SECS || self.veh_id != Some(veh_id) {
-            self.veh_id = Some(veh_id);
+        if dt_wall > RESET_GAP_SECS {
             let f = base_fwd * keep;
             let u = base_up * keep;
             self.fwd.set(f);
@@ -598,6 +596,21 @@ impl DriveCamState {
         self.last_slip_deg = 0.0;
         self.last_yaw_deg = 0.0;
         self.last_offset = None;
+    }
+
+    /// Resets everything but the widened view, which eases back over the following calls.
+    pub fn leave_vehicle(&mut self, gap_secs: Option<f32>) {
+        let (speed_fov, accel_fov, mut fov_gate) = (self.speed_fov, self.accel_fov, self.fov_gate);
+        self.reset();
+        let Some(dt) = gap_secs.filter(|&gap| gap <= RESET_GAP_SECS) else {
+            return;
+        };
+        if fov_gate.step(0.0, FOV_GATE_SECS, dt.clamp(MIN_DT, MAX_DT)) > 1e-3 {
+            self.fov_scale = fov_tan_scale((speed_fov.val + accel_fov.val) * fov_gate.val.min(1.0));
+            self.speed_fov = speed_fov;
+            self.accel_fov = accel_fov;
+            self.fov_gate = fov_gate;
+        }
     }
 
     fn push_hist(&mut self, t: f64, pos: [f64; 3], vel: Vec3) {
@@ -1135,7 +1148,7 @@ impl DriveCamState {
         let blend = self.blend.step(target_blend, 0.09, blend_dt).clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
         let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale * dir_weight;
-        let fov_gate = self.fov_gate.step(target_fov_gate, 0.25, blend_dt).clamp(0.0, 1.0);
+        let fov_gate = self.fov_gate.step(target_fov_gate, FOV_GATE_SECS, blend_dt).clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
         } else {
@@ -2927,29 +2940,78 @@ mod tests {
     }
 
     #[test]
-    fn eye_offset_snaps_on_vehicle_entry_and_springs_on_toggle() {
+    fn eye_offset_snaps_after_a_camera_gap_and_springs_otherwise() {
         let mut eye = EyeOffsetState::default();
-        let (f0, u0) = eye.step(0x1000, 0.03, 0.08, 1.0, 0.016);
+        let (f0, u0) = eye.step(0.03, 0.08, 1.0, 1.0);
         assert!((f0 - 0.03).abs() < 1e-6);
         assert!((u0 - 0.08).abs() < 1e-6);
 
-        let (f1, u1) = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
+        let (f1, u1) = eye.step(0.03, 0.08, 0.0, 0.016);
         assert!(u1 > 0.01 && u1 < 0.08);
         assert!(f1 > 0.0 && f1 < 0.03);
 
         let mut last = (f1, u1);
         for _ in 0..60 {
-            last = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
+            last = eye.step(0.03, 0.08, 0.0, 0.016);
         }
         assert!(last.0.abs() < 1e-3 && last.1.abs() < 1e-3);
 
         // Non-finite inputs hold current value; gap > RESET_GAP_SECS snaps cleanly
-        let held = eye.step(0x1000, 0.03, 0.08, f32::NAN, 0.016);
+        let held = eye.step(0.03, 0.08, f32::NAN, 0.016);
         assert_eq!(held, last);
-        let snapped = eye.step(0x1000, 0.03, 0.08, 1.0, 2.0);
+        let snapped = eye.step(0.03, 0.08, 1.0, 2.0);
         assert!((snapped.0 - 0.03).abs() < 1e-6 && (snapped.1 - 0.08).abs() < 1e-6);
         eye.reset();
         assert_eq!(eye.current(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn getting_on_a_bike_never_jumps_the_eye() {
+        let cfg = DriveCamConfig::default();
+        let (base_fwd, base_up) = cfg.eye_offset(VehicleClass::Motorbike);
+        let p = identity_pose(0.0, 0.0, 0.0);
+        let sideways = Vec3::new(1.0, 0.0, 0.0);
+        for (cam_fwd, settled) in [(sideways, 0.0), (p.fwd, base_up)] {
+            let mut st = DriveCamState::default();
+            let mut eye = EyeOffsetState::default();
+            let mut prev = 0.0;
+            let mut widest: f32 = 0.0;
+            for _ in 0..80 {
+                let (_, up) = eye.step(base_fwd, base_up, st.eye_keep, 0.016);
+                st.step(0x1000, p, p.right, cam_fwd, VehicleClass::Motorbike, false, true, 0.016, 0.016, &cfg);
+                assert!((up - prev).abs() < 0.015, "eye jumped from {prev} to {up}");
+                prev = up;
+                widest = widest.max(up);
+            }
+            assert!((prev - settled).abs() < 1e-3, "settled at {prev}");
+            assert!(widest < settled + 0.015, "rose to {widest}");
+        }
+    }
+
+    #[test]
+    fn leaving_a_vehicle_at_speed_eases_the_view_back() {
+        let cfg = DriveCamConfig::default();
+        let at_speed = || {
+            let mut st = DriveCamState::default();
+            let wide = drive_straight(&mut st, &cfg, VehicleClass::Car, false, &[60.0; 200]);
+            assert!(wide > 1.05, "{wide}");
+            (st, wide)
+        };
+
+        let (mut st, wide) = at_speed();
+        let mut prev = wide;
+        for _ in 0..120 {
+            st.leave_vehicle(Some(0.016));
+            assert!(st.fov_scale <= prev && prev - st.fov_scale < 0.02, "{prev} to {}", st.fov_scale);
+            prev = st.fov_scale;
+        }
+        assert_eq!(st.fov_scale, 1.0);
+
+        for gap in [None, Some(1.0)] {
+            let (mut st, _) = at_speed();
+            st.leave_vehicle(gap);
+            assert_eq!(st.fov_scale, 1.0);
+        }
     }
 
     #[test]

@@ -214,32 +214,41 @@ unsafe extern "C" fn on_fp_anchor_update(comp: *mut u8) {
         rt.last_eye_frame = None;
         return;
     }
+    let now = Instant::now();
     let Some(seat) = (unsafe { game::active_vehicle_seat(base, cfg.aircraft_enabled) }) else {
         rt.eye.reset();
-        rt.last_eye_frame = None;
+        rt.last_eye_frame = Some(now);
         return;
     };
     let (fwd_m, up_m) = if seat.paused {
-        rt.last_eye_frame = None;
+        rt.last_eye_frame = Some(now);
         rt.eye.current()
     } else {
-        let now = Instant::now();
         let dt_wall = rt
             .last_eye_frame
-            .map_or(0.016, |prev| now.saturating_duration_since(prev).as_secs_f32());
+            .map_or(1.0, |prev| now.saturating_duration_since(prev).as_secs_f32());
         if rt.last_eye_frame.is_none() || dt_wall >= 0.001 {
             rt.last_eye_frame = Some(now);
         }
         let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
         let keep = if active { rt.physics.eye_keep } else { 0.0 };
         let (base_fwd, base_up) = cfg.eye_offset(seat.class);
-        rt.eye.step(seat.ptr, base_fwd, base_up, keep, dt_wall)
+        rt.eye.step(base_fwd, base_up, keep, dt_wall)
     };
     if fwd_m.abs() > 1e-5 || up_m.abs() > 1e-5 {
         let delta = seat.pose.fwd.scale(fwd_m).add(seat.pose.up.scale(up_m));
         unsafe {
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_CUR_POS_OFF), delta);
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_TGT_POS_OFF), delta);
+        }
+    }
+}
+
+unsafe fn scale_view(focal: *mut f32, scale: f32) {
+    unsafe {
+        let lens = focal.read_unaligned();
+        if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
+            focal.write_unaligned(fov::within_widest(lens / scale));
         }
     }
 }
@@ -281,8 +290,11 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     }
 
     let Some(veh) = (unsafe { game::active_vehicle(base, cfg.aircraft_enabled) }) else {
-        rt.physics.reset();
-        rt.last_frame = None;
+        let gap = rt.last_frame.map(|prev| now.saturating_duration_since(prev).as_secs_f32());
+        rt.physics.leave_vehicle(gap);
+        let scale = rt.physics.fov_scale;
+        unsafe { scale_view(focal, scale) };
+        rt.last_frame = (scale != 1.0).then_some(now);
         rt.last_game_ms = None;
         return;
     };
@@ -338,11 +350,7 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
             &cfg,
         );
 
-        let scale = rt.physics.fov_scale;
-        let lens = focal.read_unaligned();
-        if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
-            focal.write_unaligned(fov::within_widest(lens / scale));
-        }
+        scale_view(focal, rt.physics.fov_scale);
 
         if cfg.trace_csv {
             if rt.trace_out.is_none()
