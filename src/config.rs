@@ -4,9 +4,11 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crate::game::VehicleClass;
+
+const SETTLE_TIME: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekSide {
@@ -624,10 +626,24 @@ fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
     sections
 }
 
+/// None while the file is empty or still changing.
+fn read_settled(path: &Path) -> Option<String> {
+    let first = fs::read_to_string(path).ok()?;
+    std::thread::sleep(SETTLE_TIME);
+    let second = fs::read_to_string(path).ok()?;
+    (first == second && !second.trim().is_empty()).then_some(second)
+}
+
+/// Replaces the file in one step, so a crash midway leaves the old one intact.
+fn write_ini(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("ini.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
 pub struct ConfigWatcher {
     path: PathBuf,
     mtime: Option<SystemTime>,
-    last_poll: Option<Instant>,
     pub current: DriveCamConfig,
 }
 
@@ -638,15 +654,14 @@ impl ConfigWatcher {
         } else if let Ok(text) = fs::read_to_string(&ini_path)
             && let Some(updated) = DriveCamConfig::migrate_ini(&text)
         {
-            let _ = fs::write(&ini_path, updated);
+            let _ = write_ini(&ini_path, &updated);
         }
         let mut w = Self {
             path: ini_path,
             mtime: None,
-            last_poll: None,
             current: DriveCamConfig::default(),
         };
-        w.reload_if_changed(Instant::now(), true);
+        w.reload_if_changed();
         w
     }
 
@@ -657,63 +672,29 @@ impl ConfigWatcher {
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
         let value = if active { "true" } else { "false" };
-        let Ok(text) = fs::read_to_string(&self.path) else {
+        let Some(text) = read_settled(&self.path) else {
             return false;
         };
         let Some(updated) = set_ini_value(&text, "drivecam_active", value) else {
             return false;
         };
-        if updated == text {
-            return true;
-        }
-        if fs::write(&self.path, updated).is_err() {
+        updated == text || write_ini(&self.path, &updated).is_ok()
+    }
+
+    /// Returns whether any setting changed.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) else {
             return false;
-        }
-        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
-            self.mtime = Some(mtime);
-        }
-        true
-    }
-
-    pub fn read(path: &Path) -> Option<(SystemTime, DriveCamConfig)> {
-        let mtime = fs::metadata(path).and_then(|m| m.modified()).ok()?;
-        let text = fs::read_to_string(path).ok()?;
-        Some((mtime, DriveCamConfig::parse(&text)))
-    }
-
-    pub fn adopt(&mut self, mtime: SystemTime, cfg: DriveCamConfig) -> bool {
+        };
         if self.mtime == Some(mtime) {
             return false;
         }
-        self.current = cfg;
+        let Some(text) = read_settled(&self.path) else {
+            return false;
+        };
         self.mtime = Some(mtime);
-        true
-    }
-
-    pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
-        if !force
-            && self
-                .last_poll
-                .is_some_and(|prev| now.saturating_duration_since(prev).as_secs_f32() < 1.0)
-        {
-            return false;
-        }
-        self.last_poll = Some(now);
-        let Ok(meta) = fs::metadata(&self.path) else {
-            return false;
-        };
-        let Ok(mtime) = meta.modified() else {
-            return false;
-        };
-        if !force && self.mtime == Some(mtime) {
-            return false;
-        }
-        if let Ok(text) = fs::read_to_string(&self.path) {
-            self.current = DriveCamConfig::parse(&text);
-            self.mtime = Some(mtime);
-            return true;
-        }
-        false
+        let cfg = DriveCamConfig::parse(&text);
+        std::mem::replace(&mut self.current, cfg) != cfg
     }
 }
 
@@ -994,30 +975,59 @@ mod tests {
         assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
     }
 
-    #[test]
-    fn persist_drivecam_active_updates_mtime_and_avoids_self_reload() {
-        let dir = std::env::temp_dir().join(format!(
-            "fp-drivecam-test-{}",
-            std::process::id()
-        ));
+    fn with_watched_ini(name: &str, run: impl FnOnce(&Path, ConfigWatcher)) {
+        let dir = std::env::temp_dir().join(format!("fp-drivecam-test-{name}-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let ini_path = dir.join("fp-drivecam.ini");
         let _ = fs::remove_file(&ini_path);
-
-        let mut watcher = ConfigWatcher::new(ini_path.clone());
-        assert!(watcher.current.drivecam_active);
-        watcher.mtime = Some(SystemTime::UNIX_EPOCH);
-        assert!(watcher.persist_drivecam_active(false));
-        assert!(!watcher.current.drivecam_active);
-
-        let after_poll = Instant::now() + std::time::Duration::from_secs(2);
-        assert!(!watcher.reload_if_changed(after_poll, false));
-
-        let text = fs::read_to_string(&ini_path).expect("ini should exist");
-        assert!(!DriveCamConfig::parse(&text).drivecam_active);
-
+        run(&ini_path, ConfigWatcher::new(ini_path.clone()));
         let _ = fs::remove_file(&ini_path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn persist_drivecam_active_saves_without_a_self_reload() {
+        with_watched_ini("persist", |ini, mut watcher| {
+            assert!(watcher.current.drivecam_active);
+            assert!(watcher.persist_drivecam_active(false));
+            assert!(!watcher.current.drivecam_active);
+            assert!(!watcher.reload_if_changed());
+
+            let text = fs::read_to_string(ini).expect("ini should exist");
+            assert_eq!(text, DriveCamConfig::default_ini().replace("drivecam_active = true", "drivecam_active = false"));
+            assert!(!ini.with_extension("ini.tmp").exists());
+        });
+    }
+
+    #[test]
+    fn saving_the_mode_keeps_and_loads_an_edit_made_just_before() {
+        with_watched_ini("edit", |ini, mut watcher| {
+            let edited = DriveCamConfig::default_ini().replace("max_yaw_deg = 28.0", "max_yaw_deg = 11.0");
+            assert_ne!(edited, DriveCamConfig::default_ini());
+            fs::write(ini, edited).expect("edit");
+            assert!(watcher.persist_drivecam_active(false));
+            assert!(watcher.reload_if_changed());
+            assert!(!watcher.current.drivecam_active);
+            assert_eq!(watcher.current.max_yaw_deg, 11.0);
+        });
+    }
+
+    #[test]
+    fn a_half_saved_ini_keeps_the_current_settings() {
+        with_watched_ini("half", |ini, mut watcher| {
+            let tuned = DriveCamConfig::default_ini().replace("max_yaw_deg = 28.0", "max_yaw_deg = 11.0");
+            fs::write(ini, &tuned).expect("tune");
+            assert!(watcher.reload_if_changed());
+
+            fs::write(ini, "").expect("truncate");
+            assert!(!watcher.reload_if_changed());
+            assert!(!watcher.persist_drivecam_active(true));
+            assert_eq!(watcher.current.max_yaw_deg, 11.0);
+
+            fs::write(ini, tuned.replace("max_yaw_deg = 11.0", "max_yaw_deg = 12.0")).expect("finish");
+            assert!(watcher.reload_if_changed());
+            assert_eq!(watcher.current.max_yaw_deg, 12.0);
+        });
     }
 
     #[test]

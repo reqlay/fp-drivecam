@@ -10,9 +10,9 @@ mod physics;
 mod probe;
 
 use std::ffi::c_void;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use windows_sys::Win32::Foundation::{HMODULE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
-use crate::config::ConfigWatcher;
+use crate::config::{ConfigWatcher, DriveCamConfig};
 use crate::fov::{FovState, View};
 use crate::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
 
@@ -35,7 +35,7 @@ static ORIG_CAM_CYCLE_CAN_ACTIVATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CAM_CYCLE_UPDATE_LABEL: AtomicUsize = AtomicUsize::new(0);
 static ORIG_FP_ANCHOR_UPDATE: AtomicUsize = AtomicUsize::new(0);
 struct Runtime {
-    config: ConfigWatcher,
+    config: DriveCamConfig,
     physics: DriveCamState,
     eye: EyeOffsetState,
     last_eye_frame: Option<Instant>,
@@ -208,7 +208,7 @@ unsafe extern "C" fn on_fp_anchor_update(comp: *mut u8) {
     let Ok(mut rt) = rt_lock.try_lock() else {
         return;
     };
-    let cfg = rt.config.current;
+    let cfg = rt.config;
     if !cfg.enabled {
         rt.eye.reset();
         rt.last_eye_frame = None;
@@ -257,14 +257,8 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     };
 
     let now = Instant::now();
-    if rt.config.reload_if_changed(now, false) {
-        apply_reload(&rt, base);
-    }
     let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
-    if active != rt.config.current.drivecam_active && !rt.config.persist_drivecam_active(active) {
-        log_line("fp-drivecam: failed to save camera mode to INI");
-    }
-    let cfg = rt.config.current;
+    let cfg = rt.config;
 
     let fov_gap = rt.last_fov_frame.replace(now).map(|prev| now.saturating_duration_since(prev).as_secs_f32());
     match unsafe { game::player_seat(base) } {
@@ -463,33 +457,31 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     }
 }
 
-fn apply_reload(rt: &Runtime, base: usize) {
-    CONFIG_ENABLED.store(rt.config.current.enabled, Ordering::Release);
-    AIRCRAFT_ENABLED.store(rt.config.current.aircraft_enabled, Ordering::Release);
-    DRIVECAM_ACTIVE.store(rt.config.current.drivecam_active, Ordering::Release);
-    firstperson::set_enabled(base, rt.config.current.first_person_enabled);
-    log_line(&format!("reloaded {}", rt.config.path().display()));
-}
-
-/// Reloads the ini in any view; the camera hook only runs while the first-person camera does.
-fn watch_ini(ini: &Path, base: usize) {
-    let mtime = || fs::metadata(ini).and_then(|m| m.modified()).ok();
-    let mut seen = mtime();
+/// Saves camera mode toggles and applies ini edits.
+fn watch_ini(mut ini: ConfigWatcher, base: usize) {
     loop {
         std::thread::sleep(Duration::from_secs(1));
-        let now = mtime();
-        if now == seen {
+        let active = DRIVECAM_ACTIVE.load(Ordering::Acquire);
+        if active != ini.current.drivecam_active && !ini.persist_drivecam_active(active) {
+            log_line("fp-drivecam: failed to save camera mode to INI");
+        }
+        if !ini.reload_if_changed() {
             continue;
         }
-        // The camera hooks skip a frame while the lock is held, so the file is read before taking it
-        let Some((mtime, cfg)) = ConfigWatcher::read(ini) else { continue };
-        seen = now;
-        let Some(rt_lock) = RUNTIME.get() else { return };
-        if let Ok(mut rt) = rt_lock.lock()
-            && rt.config.adopt(mtime, cfg)
-        {
-            apply_reload(&rt, base);
+        let cfg = ini.current;
+        CONFIG_ENABLED.store(cfg.enabled, Ordering::Release);
+        AIRCRAFT_ENABLED.store(cfg.aircraft_enabled, Ordering::Release);
+        // Leaves a toggle made since the save above alone
+        if cfg.drivecam_active != active {
+            DRIVECAM_ACTIVE.store(cfg.drivecam_active, Ordering::Release);
         }
+        firstperson::set_enabled(base, cfg.first_person_enabled);
+        if let Some(rt_lock) = RUNTIME.get()
+            && let Ok(mut rt) = rt_lock.lock()
+        {
+            rt.config = cfg;
+        }
+        log_line(&format!("reloaded {}", ini.path().display()));
     }
 }
 
@@ -497,12 +489,12 @@ fn init_thread(dir: PathBuf) {
     let _ = LOG_PATH.set(dir.join("fp-drivecam.log"));
     let ini = dir.join("fp-drivecam.ini");
     let watcher = ConfigWatcher::new(ini.clone());
-    CONFIG_ENABLED.store(watcher.current.enabled, Ordering::Release);
-    AIRCRAFT_ENABLED.store(watcher.current.aircraft_enabled, Ordering::Release);
-    DRIVECAM_ACTIVE.store(watcher.current.drivecam_active, Ordering::Release);
-    let first_person = watcher.current.first_person_enabled;
+    let cfg = watcher.current;
+    CONFIG_ENABLED.store(cfg.enabled, Ordering::Release);
+    AIRCRAFT_ENABLED.store(cfg.aircraft_enabled, Ordering::Release);
+    DRIVECAM_ACTIVE.store(cfg.drivecam_active, Ordering::Release);
     let _ = RUNTIME.set(Mutex::new(Runtime {
-        config: watcher,
+        config: cfg,
         physics: DriveCamState::default(),
         eye: EyeOffsetState::default(),
         last_eye_frame: None,
@@ -577,8 +569,8 @@ fn init_thread(dir: PathBuf) {
             Err(e) => log_line(&format!("fp-drivecam: 1P seat eye offset hook failed: {e}")),
         }
     }
-    firstperson::set_enabled(base, first_person);
-    watch_ini(&ini, base);
+    firstperson::set_enabled(base, cfg.first_person_enabled);
+    watch_ini(watcher, base);
 }
 
 #[unsafe(no_mangle)]
