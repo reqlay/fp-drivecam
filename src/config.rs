@@ -27,6 +27,8 @@ pub struct DriveCamConfig {
     pub max_yaw_deg: f32,
     pub min_speed_mps: f32,
     pub full_speed_mps: f32,
+    pub vertical_look_enabled: bool,
+    pub vertical_look_scale: f32,
     pub brake_accel_pitch_deg_per_g: f32,
     pub brake_accel_shift_m_per_g: f32,
     pub brake_stop_rebound: f32,
@@ -116,6 +118,8 @@ impl Default for DriveCamConfig {
             max_yaw_deg: 28.0,
             min_speed_mps: 3.0,
             full_speed_mps: 11.0,
+            vertical_look_enabled: true,
+            vertical_look_scale: 1.0,
             brake_accel_pitch_deg_per_g: 1.5,
             brake_accel_shift_m_per_g: 0.018,
             brake_stop_rebound: 0.5,
@@ -223,6 +227,8 @@ impl DriveCamConfig {
                 "max_yaw_deg" => if let Some(n) = parse_f32(0.0, 60.0) { cfg.max_yaw_deg = n; },
                 "min_speed_mps" => if let Some(n) = parse_f32(0.5, 20.0) { cfg.min_speed_mps = n; },
                 "full_speed_mps" => if let Some(n) = parse_f32(1.0, 40.0) { cfg.full_speed_mps = n; },
+                "vertical_look_enabled" => if let Some(b) = parse_bool() { cfg.vertical_look_enabled = b; },
+                "vertical_look_scale" => if let Some(n) = parse_f32(0.0, 3.0) { cfg.vertical_look_scale = n; },
                 "brake_accel_pitch_deg_per_g" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.brake_accel_pitch_deg_per_g = n; },
                 "brake_accel_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.brake_accel_shift_m_per_g = n; },
                 "brake_stop_rebound" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.brake_stop_rebound = n; },
@@ -348,6 +354,8 @@ impl DriveCamConfig {
             "max_yaw_deg = 28.0\n",
             "min_speed_mps = 3.0\n",
             "full_speed_mps = 11.0\n",
+            "vertical_look_enabled = true # crests, dips and jumps (not on boats or aircraft)\n",
+            "vertical_look_scale = 1.0\n",
             "\n",
             "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
             "brake_accel_pitch_deg_per_g = 1.5\n",
@@ -845,11 +853,29 @@ mod tests {
     }
 
     #[test]
-    fn motion_scale_parses_and_clamps() {
-        assert_eq!(DriveCamConfig::default().motion_scale, 1.0);
-        for (value, expected) in [("0.4", 0.4), ("9", 1.0), ("-1", 0.0)] {
-            assert_eq!(DriveCamConfig::parse(&format!("motion_scale = {value}\n")).motion_scale, expected);
-        }
+    fn motion_scale_and_vertical_look_parse_and_clamp() {
+        let def = DriveCamConfig::default();
+        assert_eq!((def.motion_scale, def.vertical_look_enabled, def.vertical_look_scale), (1.0, true, 1.0));
+
+        let parsed = DriveCamConfig::parse("motion_scale = 0.4\nvertical_look_enabled = off\nvertical_look_scale = 1.5\n");
+        assert_eq!((parsed.motion_scale, parsed.vertical_look_enabled, parsed.vertical_look_scale), (0.4, false, 1.5));
+
+        let high = DriveCamConfig::parse("motion_scale = 9\nvertical_look_scale = 9\n");
+        assert_eq!((high.motion_scale, high.vertical_look_scale), (1.0, 3.0));
+        let low = DriveCamConfig::parse("motion_scale = -1\nvertical_look_scale = -1\n");
+        assert_eq!((low.motion_scale, low.vertical_look_scale), (0.0, 0.0));
+    }
+
+    #[test]
+    fn migrate_adds_the_motion_scale_and_vertical_look_keys_to_a_v0_6_2_ini() {
+        let new_keys = ["motion_scale =", "vertical_look_enabled =", "vertical_look_scale ="];
+        let v062: String = DriveCamConfig::default_ini()
+            .split_inclusive('\n')
+            .filter(|l| !new_keys.iter().any(|k| l.starts_with(k)))
+            .collect();
+        assert_eq!(v062.lines().count() + new_keys.len(), DriveCamConfig::default_ini().lines().count());
+        let migrated = DriveCamConfig::migrate_ini(&v062).expect("expected migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 
     #[test]

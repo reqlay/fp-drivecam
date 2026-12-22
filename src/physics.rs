@@ -35,6 +35,13 @@ const GEAR_MIN_THROTTLE: f32 = 0.05;
 const GEAR_HOLD_SECS: f32 = 0.25;
 const GEAR_FADE_SECS: f32 = 0.3;
 const GEAR_SHIFT_MAX_SECS: f32 = 2.0;
+const SLOPE_REF_SECS: f32 = 0.5;
+const SLOPE_REF_LANDED_SECS: f32 = 0.05;
+// Times SLOPE_REF_SECS, this gives about the default steer_look_deg_per_rads
+const VERTICAL_LOOK: f32 = 0.42;
+const TURN_HOLD_SECS: f32 = 1.0;
+const TURN_FADE_START: f32 = 0.15;
+const TURN_FADE_FULL: f32 = 0.5;
 const FOV_BASE_DEG: f32 = 43.0;
 const FOV_GATE_SECS: f32 = 0.25;
 
@@ -378,6 +385,8 @@ pub struct DriveCamState {
     bike_peek_side: f32,
     bike_peek_scale: f32,
     ground_pitch_deg: Option<f32>,
+    slope_ref_deg: Option<f32>,
+    turn_held: f32,
     roll: Spring1D,
     shift_x: Spring1D,
     shift_y: Spring1D,
@@ -442,6 +451,8 @@ impl Default for DriveCamState {
             bike_peek_side: -1.0,
             bike_peek_scale: 1.0,
             ground_pitch_deg: None,
+            slope_ref_deg: None,
+            turn_held: 0.0,
             roll: Spring1D::default(),
             shift_x: Spring1D::default(),
             shift_y: Spring1D::default(),
@@ -588,6 +599,8 @@ impl DriveCamState {
         self.lean_roll.reset();
         self.bike_peek_side = -1.0;
         self.ground_pitch_deg = None;
+        self.slope_ref_deg = None;
+        self.turn_held = 0.0;
         self.roll.reset();
         self.shift_x.reset();
         self.shift_y.reset();
@@ -981,6 +994,22 @@ impl DriveCamState {
         let gear_lead = self.gear_lead_g(a_fwd_g, drive_g, contact, dt, cfg) * cfg.shift_jolt_scale * body_scale;
         let gear_pitch_deg = gear_lead * cfg.brake_accel_pitch_deg_per_g;
         let gear_sy = -gear_lead * cfg.brake_accel_shift_m_per_g;
+        // Held through the moment between two flicks when the turn rate passes zero
+        let turn = turn_rate.abs();
+        self.turn_held = turn.max(self.turn_held + (turn - self.turn_held) * (1.0 - (-dt / TURN_HOLD_SECS).exp()));
+        let vertical_look_deg = if !cfg.vertical_look_enabled || is_watercraft || is_aircraft || v_fwd <= 1.0 {
+            self.slope_ref_deg = None;
+            0.0
+        } else {
+            let slope_deg = climb.clamp(-0.98, 0.98).asin().to_degrees();
+            // Touchdown levels the travel slope at once, which would otherwise look like a dip
+            let ref_secs = if self.impact_env_up > 0.05 { SLOPE_REF_LANDED_SECS } else { SLOPE_REF_SECS };
+            let slope_ref = self.slope_ref_deg.get_or_insert(slope_deg);
+            *slope_ref += (slope_deg - *slope_ref) * (1.0 - (-dt / ref_secs).exp());
+            let clear = if crashing || self.impact_env_lat.abs() > 0.05 { 0.0 } else { upright };
+            let straight = 1.0 - smoothstep(TURN_FADE_START, TURN_FADE_FULL, self.turn_held);
+            (slope_deg - *slope_ref) * VERTICAL_LOOK * cfg.vertical_look_scale * speed_weight * clear * straight
+        };
         let eff_fwd_g = if is_aircraft { (a_fwd_g + veh.fwd.z).clamp(-2.5, 2.5) } else { a_fwd_g };
         let eff_right_g = if is_aircraft { (a_right_g + veh.right.z).clamp(-2.0, 2.0) } else { a_right_g };
         let veh_pitch_deg = veh.fwd.z.clamp(-0.98, 0.98).asin().to_degrees();
@@ -991,7 +1020,8 @@ impl DriveCamState {
         };
         let g_pitch_deg = eff_fwd_g * cfg.brake_accel_pitch_deg_per_g * body_scale;
         let max_pitch = cfg.max_pitch_deg * body_scale;
-        let target_pitch_deg = (g_pitch_deg + terrain_pitch_deg + stop_pitch_deg).clamp(-max_pitch, max_pitch);
+        let target_pitch_deg =
+            (g_pitch_deg + terrain_pitch_deg + stop_pitch_deg + vertical_look_deg).clamp(-max_pitch, max_pitch);
 
         let (
             target_bike_horizon,
@@ -3160,6 +3190,148 @@ mod tests {
         let (level, wheelie) = (widest_look(0.0), widest_look(55.0));
         assert!(level > 2.0, "{level}");
         assert!((0.45..0.65).contains(&(wheelie / level)), "{wheelie} in the wheelie, {level} on level ground");
+    }
+
+    const SLOPED_DT: f32 = 0.02;
+
+    /// Returns the pitch in degrees that the vertical look adds to each frame of travel slope and body pitch.
+    fn vertical_look_effect(class: VehicleClass, speed_at: impl Fn(usize) -> f32, frames: &[(f32, f32)]) -> Vec<f32> {
+        steered_vertical_look(class, speed_at, |_| 0.0, frames)
+    }
+
+    fn steered_vertical_look(
+        class: VehicleClass,
+        speed_at: impl Fn(usize) -> f32,
+        heading_at: impl Fn(usize) -> f32,
+        frames: &[(f32, f32)],
+    ) -> Vec<f32> {
+        let run = |vertical_look_enabled: bool| -> Vec<f32> {
+            let cfg = DriveCamConfig { vertical_look_enabled, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, &(slope_deg, pitch_deg))| {
+                    let speed = speed_at(i);
+                    let (sh, ch) = heading_at(i).sin_cos();
+                    let (rise, run) = slope_deg.to_radians().sin_cos();
+                    x += f64::from(speed * run * sh * SLOPED_DT);
+                    y += f64::from(speed * run * ch * SLOPED_DT);
+                    z += f64::from(speed * rise * SLOPED_DT);
+                    let (s, c) = pitch_deg.to_radians().sin_cos();
+                    let p = Pose {
+                        right: Vec3::new(ch, -sh, 0.0),
+                        fwd: Vec3::new(sh * c, ch * c, s),
+                        up: Vec3::new(-sh * s, -ch * s, c),
+                        ..identity_pose(x, y, z)
+                    };
+                    st.step(0x7777_0000, p, p.right, p.fwd, class, false, true, SLOPED_DT, SLOPED_DT, &cfg)
+                        .map_or(0.0, |o| o.pitch_rad.to_degrees())
+                })
+                .collect()
+        };
+        run(true).iter().zip(run(false)).map(|(on, off)| on - off).collect()
+    }
+
+    fn peaks(effect: &[f32]) -> (f32, f32) {
+        effect.iter().fold((0.0, 0.0), |(lo, hi), &e| (e.min(lo), e.max(hi)))
+    }
+
+    /// Builds ground whose slope changes evenly between two angles and stays steady at both ends.
+    fn rolling_ground(from_deg: f32, to_deg: f32, turn_frames: usize) -> Vec<(f32, f32)> {
+        let turn = (0..turn_frames).map(|i| from_deg + (to_deg - from_deg) * i as f32 / turn_frames as f32);
+        std::iter::repeat_n(from_deg, 100)
+            .chain(turn)
+            .chain(std::iter::repeat_n(to_deg, 150))
+            .map(|slope| (slope, slope))
+            .collect()
+    }
+
+    #[test]
+    fn view_looks_down_over_a_crest_and_up_out_of_a_dip() {
+        for class in [VehicleClass::Car, VehicleClass::Motorbike, VehicleClass::Bicycle, VehicleClass::Quad] {
+            let crest = vertical_look_effect(class, |_| 20.0, &rolling_ground(10.0, -10.0, 50));
+            let (down, up) = peaks(&crest);
+            assert!((-5.5..-2.0).contains(&down) && up < 0.1, "{class:?} crest: {down} to {up}");
+            assert!(crest[99].abs() < 0.05, "{class:?} steady climb: {}", crest[99]);
+            assert!(crest[299].abs() < 0.1, "{class:?} steady descent: {}", crest[299]);
+
+            let (down, up) = peaks(&vertical_look_effect(class, |_| 20.0, &rolling_ground(-10.0, 10.0, 50)));
+            assert!((2.0..5.5).contains(&up) && down > -0.1, "{class:?} dip: {down} to {up}");
+        }
+    }
+
+    #[test]
+    fn vertical_look_stays_out_of_quick_flicks_and_returns_on_the_straight() {
+        // One left-right flick per second, peaking at 0.6 rad/s
+        let flick = |i: usize| 0.6 / std::f32::consts::TAU * (std::f32::consts::TAU * i as f32 * SLOPED_DT).sin();
+        let crest = rolling_ground(10.0, -10.0, 50);
+        for class in [VehicleClass::Car, VehicleClass::Motorbike] {
+            let (straight, _) = peaks(&vertical_look_effect(class, |_| 20.0, &crest));
+            let (down, up) = peaks(&steered_vertical_look(class, |_| 20.0, flick, &crest));
+            assert!(down > 0.15 * straight && up < 0.2, "{class:?} flicks: {down} to {up}, straight {straight}");
+
+            let (down, _) = peaks(&steered_vertical_look(class, |_| 20.0, |i| 0.05 * i as f32 * SLOPED_DT, &crest));
+            assert!(down < 0.95 * straight, "{class:?} slight bend: {down}, straight {straight}");
+
+            let later: Vec<_> = std::iter::repeat_n((10.0, 10.0), 150).chain(crest.iter().copied()).collect();
+            let flick_first = |i: usize| if i < 100 { flick(i) } else { 0.0 };
+            let (down, _) = peaks(&steered_vertical_look(class, |_| 20.0, flick_first, &later));
+            assert!(down < 0.95 * straight, "{class:?} straight after flicks: {down}, straight {straight}");
+        }
+    }
+
+    #[test]
+    fn jump_looks_toward_the_landing_without_kicking_up_on_touchdown() {
+        let (speed, ramp_deg) = (20.0f32, 25.0f32);
+        let (rise, run) = ramp_deg.to_radians().sin_cos();
+        let air_frames = (2.0 * speed * rise / GRAVITY / SLOPED_DT) as usize;
+        let air = (0..air_frames).map(|i| {
+            let climb = speed * rise - GRAVITY * i as f32 * SLOPED_DT;
+            (climb.atan2(speed * run).to_degrees(), 10.0)
+        });
+        let frames: Vec<_> = std::iter::repeat_n((ramp_deg, ramp_deg), 100)
+            .chain(air)
+            .chain(std::iter::repeat_n((0.0, 0.0), 100))
+            .collect();
+        let effect = vertical_look_effect(VehicleClass::Car, |_| speed, &frames);
+        let landing = 100 + air_frames;
+        assert!(effect[landing - 1] < -3.0, "falling: {}", effect[landing - 1]);
+        let (_, up) = peaks(&effect[landing..]);
+        assert!(up < 0.5, "touchdown should not look up, got {up}");
+        assert!(effect[frames.len() - 1].abs() < 0.05, "after landing: {}", effect[frames.len() - 1]);
+    }
+
+    #[test]
+    fn crash_that_throws_the_car_up_does_not_look_up() {
+        let hit = 100usize;
+        let frames: Vec<_> = (0..hit + 20).map(|i| (i.saturating_sub(hit) as f32, 0.0)).collect();
+        let effect = vertical_look_effect(VehicleClass::Car, |i| if i < hit { 30.0 } else { 12.0 }, &frames);
+        let (down, up) = peaks(&effect);
+        assert!(down > -0.2 && up < 0.2, "crash: {down} to {up}");
+    }
+
+    #[test]
+    fn vertical_look_ignores_wheelies_rough_ground_boats_and_aircraft() {
+        let wheelie: Vec<_> = (0..200).map(|i| (0.0, (i as f32 - 60.0).clamp(0.0, 35.0))).collect();
+        let (down, up) = peaks(&vertical_look_effect(VehicleClass::Motorbike, |_| 15.0, &wheelie));
+        assert!(down > -0.05 && up < 0.05, "wheelie: {down} to {up}");
+
+        // 3 m/s² RMS of vertical shake at 2 Hz, the measured level of rough grass and sand
+        let speed = 10.0;
+        let omega = std::f32::consts::TAU * 2.0;
+        let shake_mps = 3.0 * std::f32::consts::SQRT_2 / omega;
+        let rough: Vec<_> = (0..300)
+            .map(|i| ((shake_mps * (omega * i as f32 * SLOPED_DT).sin() / speed).asin().to_degrees(), 0.0))
+            .collect();
+        let (down, up) = peaks(&vertical_look_effect(VehicleClass::Car, |_| speed, &rough));
+        assert!(down > -0.75 && up < 0.75, "rough ground: {down} to {up}");
+
+        for class in [VehicleClass::Watercraft, VehicleClass::Plane, VehicleClass::Helicopter] {
+            let (down, up) = peaks(&vertical_look_effect(class, |_| 20.0, &rolling_ground(10.0, -10.0, 50)));
+            assert_eq!((down, up), (0.0, 0.0), "{class:?}");
+        }
     }
 
     #[test]
