@@ -2,7 +2,7 @@
 
 Dynamic first-person driving camera mod for build `1.0.2.1`.
 
-- Look-ahead and drift slip tracking
+- Look-ahead through turns, crests, dips, and jumps, plus drift slip tracking
 - Dynamic FOV from speed, acceleration, and braking
 - Head movement from G-forces, gear shifts, road bumps, impacts, and landings
 - Vehicle-specific behavior for cars, bikes, quads, watercraft, planes, and helicopters (cornering lean, wheelie peek, slope/wave leveling, and roll inertia)
