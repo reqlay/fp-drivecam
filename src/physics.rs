@@ -313,6 +313,11 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Returns 1 while the look should follow the horizon, easing to 0 between 60 and 70 deg of tilt.
+fn horizon_weight(up_z: f32) -> f32 {
+    smoothstep(0.342, 0.5, up_z)
+}
+
 /// Subtracts expected centripetal acceleration only when it aligns with raw,
 /// clamping at zero so opposite-sign yaw or pitch lag does not add phantom acceleration.
 fn remove_centripetal(raw: f32, expected: f32) -> f32 {
@@ -928,19 +933,23 @@ impl DriveCamState {
         };
         let slip_deg = slip_rad.to_degrees();
 
-        let raw_steer_yaw = self.yaw_rate_filt * cfg.steer_look_deg_per_rads * speed_weight;
+        // Yaw rate shrinks when leaning and heading rate grows in a wheelie; the nose's sideways speed does neither
+        let nose_rate = (self.yaw_rate_filt * veh.up.z - self.pitch_rate_filt * veh.right.z)
+            / (1.0 - veh.fwd.z * veh.fwd.z).max(0.1).sqrt();
+        let turn_rate = self.yaw_rate_filt + (nose_rate - self.yaw_rate_filt) * horizon_weight(veh.up.z);
+        let raw_steer_yaw = turn_rate * cfg.steer_look_deg_per_rads * speed_weight;
         let target_yaw_deg = if is_watercraft {
             // Boats skid stern-out in normal turns; look into the turn rather than back toward stern slip
             raw_steer_yaw.clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
         } else if class == VehicleClass::Plane {
             let bank_upright = smoothstep(-0.30, 0.05, veh.up.z);
             let bank_yaw = (-veh.right.z) * 8.0 * bank_upright * speed_weight;
-            let rudder_yaw = self.yaw_rate_filt * 10.0 * speed_weight;
+            let rudder_yaw = turn_rate * 10.0 * speed_weight;
             ((bank_yaw + rudder_yaw) * cfg.aircraft_look_strength).clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
         } else if class == VehicleClass::Helicopter {
             let heli_speed = smoothstep(2.0, 10.0, planar_speed);
             let heli_bank_speed = smoothstep(4.0, 14.0, planar_speed);
-            let turn_yaw = self.yaw_rate_filt * cfg.steer_look_deg_per_rads * heli_speed;
+            let turn_yaw = turn_rate * cfg.steer_look_deg_per_rads * heli_speed;
             let bank_yaw = (-veh.right.z) * 5.0 * upright * heli_bank_speed;
             ((turn_yaw + bank_yaw) * cfg.aircraft_look_strength).clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
         } else {
@@ -1265,12 +1274,14 @@ pub fn apply_offset(
     off: CameraOffset,
 ) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
     let (sy, cy) = off.yaw_rad.sin_cos();
-    let r1 = right.scale(cy).sub(fwd.scale(sy));
-    let f1 = fwd.scale(cy).add(right.scale(sy));
+    let level = horizon_weight(up.z);
+    let axis = up.scale(1.0 - level).add(Vec3::new(0.0, 0.0, level)).normalized()?;
+    let turned = |v: Vec3| v.scale(cy).add(v.cross(axis).scale(sy)).add(axis.scale(axis.dot(v) * (1.0 - cy)));
+    let (r1, f1, u1) = (turned(right), turned(fwd), turned(up));
 
     let (sp, cp) = off.pitch_rad.sin_cos();
-    let f2 = f1.scale(cp).add(up.scale(sp));
-    let u2 = up.scale(cp).sub(f1.scale(sp));
+    let f2 = f1.scale(cp).add(u1.scale(sp));
+    let u2 = u1.scale(cp).sub(f1.scale(sp));
 
     let (sr, cr) = off.roll_rad.sin_cos();
     let u3 = u2.scale(cr).add(r1.scale(sr));
@@ -2912,6 +2923,111 @@ mod tests {
         let (half, half_fov) = run(0.5);
         assert!((half.yaw_rad / full.yaw_rad - 0.5).abs() < 0.05);
         assert!(((half_fov - 1.0) / (full_fov - 1.0) - 0.5).abs() < 0.05);
+    }
+
+    fn banked_pose(bank_deg: f32, pos: [f64; 3]) -> Pose {
+        let (s, c) = bank_deg.to_radians().sin_cos();
+        Pose { right: Vec3::new(c, 0.0, -s), up: Vec3::new(s, 0.0, c), pos, ..identity_pose(0.0, 0.0, 0.0) }
+    }
+
+    #[test]
+    fn look_slides_along_the_horizon_on_a_banked_vehicle() {
+        let look = CameraOffset { yaw_rad: 10.0_f32.to_radians(), ..CameraOffset::default() };
+        for bank_deg in [-40.0, 0.0, 20.0, 40.0, 55.0] {
+            let p = banked_pose(bank_deg, [0.0; 3]);
+            let (r, f, u, _) = apply_offset(p.right, p.fwd, p.up, Vec3::default(), look).unwrap();
+            assert!(f.z.abs() < 1e-4, "bank {bank_deg}: the look dips by {}", f.z.asin().to_degrees());
+            assert!((f.x.atan2(f.y).to_degrees() - 10.0).abs() < 0.01, "bank {bank_deg}: {f:?}");
+            assert!((r.z - p.right.z).abs() < 1e-4, "bank {bank_deg}: the horizon tilt changed");
+            assert!(r.cross(f).sub(u).len() < 1e-4);
+        }
+
+        // Past 70 deg of bank the look turns about the camera's own up axis
+        for bank_deg in [75.0, 90.0, 180.0] {
+            let p = banked_pose(bank_deg, [0.0; 3]);
+            let (_, f, _, _) = apply_offset(p.right, p.fwd, p.up, Vec3::default(), look).unwrap();
+            let own_axis = p.fwd.scale(look.yaw_rad.cos()).add(p.right.scale(look.yaw_rad.sin()));
+            assert!(f.sub(own_axis).len() < 1e-4, "bank {bank_deg}: {f:?} against {own_axis:?}");
+        }
+    }
+
+    #[test]
+    fn leaned_bike_looks_into_the_turn_as_far_as_an_upright_one() {
+        let look = |lean_deg: f32| {
+            let cfg = DriveCamConfig { drift_look_strength: 0.0, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            let (speed, turn_rate, dt) = (15.0f64, 0.5f32, 0.02f32);
+            let (sl, cl) = lean_deg.to_radians().sin_cos();
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            for i in 0..100 {
+                let (sh, ch) = (turn_rate * i as f32 * dt).sin_cos();
+                x += speed * f64::from(sh) * f64::from(dt);
+                y += speed * f64::from(ch) * f64::from(dt);
+                let p = Pose {
+                    right: Vec3::new(ch * cl, -sh * cl, -sl),
+                    fwd: Vec3::new(sh, ch, 0.0),
+                    up: Vec3::new(ch * sl, -sh * sl, cl),
+                    ..identity_pose(x, y, 0.0)
+                };
+                st.step(0x8888_3000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+            }
+            st.last_yaw_deg
+        };
+        let (upright, leaned) = (look(0.0), look(40.0));
+        assert!(upright > 3.0, "{upright}");
+        assert!((leaned / upright - 1.0).abs() < 0.02, "{leaned} leaned against {upright} upright");
+    }
+
+    #[test]
+    fn rolling_on_a_climb_does_not_swing_the_look() {
+        let cfg = DriveCamConfig::default();
+        let mut st = DriveCamState::default();
+        let (speed, dt) = (15.0f64, 0.02f32);
+        let (sp, cp) = 15.0_f32.to_radians().sin_cos();
+        let (level_right, level_up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -sp, cp));
+        let mut widest = 0.0f32;
+        for i in 0..100 {
+            let (sb, cb) = (-30.0 + (1.2 * i as f32 - 60.0).clamp(0.0, 60.0)).to_radians().sin_cos();
+            let along = speed * f64::from(i) * f64::from(dt);
+            let p = Pose {
+                right: level_right.scale(cb).sub(level_up.scale(sb)),
+                fwd: Vec3::new(0.0, cp, sp),
+                up: level_up.scale(cb).add(level_right.scale(sb)),
+                ..identity_pose(0.0, along * f64::from(cp), along * f64::from(sp))
+            };
+            st.step(0x8888_4000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+            widest = widest.max(st.last_yaw_deg.abs());
+        }
+        assert!(widest < 0.05, "looked {widest} deg aside on a straight road");
+    }
+
+    #[test]
+    fn steep_wheelie_does_not_blow_up_a_small_sway() {
+        let widest_look = |nose_deg: f32| {
+            let cfg = DriveCamConfig { drift_look_strength: 0.0, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            let (speed, dt) = (25.0f64, 0.02f32);
+            let (sn, cn) = nose_deg.to_radians().sin_cos();
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            let mut widest = 0.0f32;
+            for i in 0..150 {
+                let (sh, ch) = (0.1 * (5.0 * i as f32 * dt).sin()).sin_cos();
+                x += speed * f64::from(sh) * f64::from(dt);
+                y += speed * f64::from(ch) * f64::from(dt);
+                let p = Pose {
+                    right: Vec3::new(ch, -sh, 0.0),
+                    fwd: Vec3::new(sh * cn, ch * cn, sn),
+                    up: Vec3::new(-sh * sn, -ch * sn, cn),
+                    ..identity_pose(x, y, 0.0)
+                };
+                st.step(0x8888_5000, p, p.right, p.fwd, VehicleClass::Motorbike, false, true, dt, dt, &cfg);
+                widest = widest.max(st.last_yaw_deg.abs());
+            }
+            widest
+        };
+        let (level, wheelie) = (widest_look(0.0), widest_look(55.0));
+        assert!(level > 2.0, "{level}");
+        assert!((0.45..0.65).contains(&(wheelie / level)), "{wheelie} in the wheelie, {level} on level ground");
     }
 
     #[test]
