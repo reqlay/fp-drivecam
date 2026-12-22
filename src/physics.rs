@@ -370,6 +370,7 @@ pub struct DriveCamState {
     pitch: Spring1D,
     bike_horizon: Spring1D,
     bike_roll: Spring1D,
+    pull_look: Spring1D,
     lean_sx: Spring1D,
     lean_sz: Spring1D,
     bike_peek_sy: Spring1D,
@@ -382,6 +383,7 @@ pub struct DriveCamState {
     shift_y: Spring1D,
     shift_z: Spring1D,
     blend: Spring1D,
+    level_blend: Spring1D,
     speed_fov: Spring1D,
     accel_fov: Spring1D,
     fov_gate: Spring1D,
@@ -432,6 +434,7 @@ impl Default for DriveCamState {
             pitch: Spring1D::default(),
             bike_horizon: Spring1D::default(),
             bike_roll: Spring1D::default(),
+            pull_look: Spring1D::default(),
             lean_sx: Spring1D::default(),
             lean_sz: Spring1D::default(),
             bike_peek_sy: Spring1D::default(),
@@ -444,6 +447,7 @@ impl Default for DriveCamState {
             shift_y: Spring1D::default(),
             shift_z: Spring1D::default(),
             blend: Spring1D::default(),
+            level_blend: Spring1D::default(),
             speed_fov: Spring1D::default(),
             accel_fov: Spring1D::default(),
             fov_gate: Spring1D::default(),
@@ -577,6 +581,7 @@ impl DriveCamState {
         self.pitch.reset();
         self.bike_horizon.reset();
         self.bike_roll.reset();
+        self.pull_look.reset();
         self.lean_sx.reset();
         self.lean_sz.reset();
         self.bike_peek_sy.reset();
@@ -588,6 +593,7 @@ impl DriveCamState {
         self.shift_y.reset();
         self.shift_z.reset();
         self.blend.reset();
+        self.level_blend.reset();
         self.speed_fov.reset();
         self.accel_fov.reset();
         self.fov_gate.reset();
@@ -1097,26 +1103,30 @@ impl DriveCamState {
             let roll_inertia = (-self.roll_rate_filt.to_degrees() * 0.075 * cfg.aircraft_roll_inertia)
                 .clamp(-5.0, 5.0);
             if class == VehicleClass::Plane {
-                let pull_pitch = (self.pitch_rate_filt.to_degrees() * 0.30 * cfg.aircraft_look_strength)
-                    .clamp(-8.0, 8.0);
                 let veh_roll_deg = (-veh.right.z).clamp(-0.98, 0.98).asin().to_degrees();
                 // Optokinetic cervical reflex in mild/moderate banks; fades out before knife-edge and inverted flight
                 let okcr_fade = smoothstep(0.05, 0.50, veh.up.z);
                 let plane_okcr = (-veh_roll_deg * cfg.plane_horizon_level * okcr_fade).clamp(-7.0, 7.0);
                 let total_roll = (plane_okcr + roll_inertia).clamp(-10.0, 10.0);
-                (pull_pitch, total_roll, 0.0, 0.0, 0.0, 0.0)
+                (0.0, plane_okcr, total_roll - plane_okcr, 0.0, 0.0, 0.0)
             } else {
                 let heli_pitch = (-veh_pitch_deg * cfg.heli_horizon_level * upright).clamp(-6.0, 6.0);
                 let cam_roll_deg = (-cam_right.z).clamp(-0.98, 0.98).asin().to_degrees();
                 let heli_roll = (-cam_roll_deg * cfg.heli_horizon_level * upright).clamp(-8.0, 8.0);
                 let total_roll = (heli_roll + roll_inertia).clamp(-10.0, 10.0);
-                (heli_pitch, total_roll, 0.0, 0.0, 0.0, 0.0)
+                (heli_pitch, heli_roll, total_roll - heli_roll, 0.0, 0.0, 0.0)
             }
         } else {
             let veh_roll_deg = (-veh.right.z).clamp(-0.98, 0.98).asin().to_degrees();
             let camber_excess = (veh_roll_deg.abs() - 2.0).max(0.0) * veh_roll_deg.signum();
             let camber_roll = (-camber_excess * cfg.camber_roll_level * upright).clamp(-8.0, 8.0);
             (0.0, camber_roll, 0.0, 0.0, 0.0, 0.0)
+        };
+
+        let target_pull_look = if class == VehicleClass::Plane {
+            (self.pitch_rate_filt.to_degrees() * 0.30 * cfg.aircraft_look_strength).clamp(-8.0, 8.0)
+        } else {
+            0.0
         };
 
         let custom_lateral = is_open_bars || is_watercraft;
@@ -1151,12 +1161,19 @@ impl DriveCamState {
 
         let (look_angle_deg, freelook_keep) = self.update_eye_keep(class, veh, cam_fwd, aiming, cfg);
         let phone_scale = if self.phone { cfg.phone_motion_scale } else { 1.0 };
-        let dir_weight = self.director_weight;
-        let target_blend = if !active || aiming { 0.0 } else { freelook_keep * phone_scale * dir_weight };
+        let strength = cfg.motion_scale * phone_scale * self.director_weight;
+        let target_blend = if !active || aiming { 0.0 } else { freelook_keep * strength };
 
         let blend = self.blend.step(target_blend, 0.09, blend_dt).clamp(0.0, 1.0);
+        // Scaling the leveling down would tilt the horizon more, so only a scale of 0 turns it off
+        let target_level = if !active || aiming || cfg.motion_scale * phone_scale <= 0.0 {
+            0.0
+        } else {
+            freelook_keep * self.director_weight
+        };
+        let level_blend = self.level_blend.step(target_level, 0.09, blend_dt).clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
-        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale * dir_weight;
+        let target_fov_gate = f32::from(u8::from(fov_allowed)) * strength;
         let fov_gate = self.fov_gate.step(target_fov_gate, FOV_GATE_SECS, blend_dt).clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
@@ -1187,7 +1204,14 @@ impl DriveCamState {
             0.07
         };
         let bike_horizon_deg = self.bike_horizon.step(target_bike_horizon, horizon_smooth, dt);
-        let lean_smooth = if class == VehicleClass::Quad { 0.11 } else { 0.16 };
+        let pull_look_deg = self.pull_look.step(target_pull_look, horizon_smooth, dt);
+        let lean_smooth = if class == VehicleClass::Quad {
+            0.11
+        } else if is_aircraft {
+            roll_level_smooth
+        } else {
+            0.16
+        };
         let bike_roll_deg = self.bike_roll.step(target_bike_roll, roll_level_smooth, dt);
         let lean_roll_deg = self.lean_roll.step(target_lean_roll, lean_smooth, dt);
         let lean_sx = self.lean_sx.step(target_lean_sx, lean_smooth, dt);
@@ -1195,10 +1219,9 @@ impl DriveCamState {
         let lean_sz = self.lean_sz.step(target_lean_sz, lean_smooth, dt);
         let total_pitch_deg = (pitch_deg + imp_pitch_deg + gear_pitch_deg)
             .clamp(-(max_pitch + cfg.impact_pitch_deg), max_pitch + cfg.impact_pitch_deg)
-            + bike_horizon_deg;
+            + pull_look_deg;
         let roll_deg = (self.roll.step(target_roll_deg, cfg.gforce_smooth_secs, dt) + imp_roll_deg)
             .clamp(-(cfg.max_roll_deg + cfg.impact_side_roll_deg), cfg.max_roll_deg + cfg.impact_side_roll_deg)
-            + bike_roll_deg
             + lean_roll_deg;
         let sx = (self.shift_x.step(target_sx, cfg.gforce_smooth_secs, dt) + imp_sx)
             .clamp(-(clamp_p + cfg.impact_side_shift_m), clamp_p + cfg.impact_side_shift_m)
@@ -1209,6 +1232,9 @@ impl DriveCamState {
         let sz = (self.shift_z.step(target_sz, cfg.gforce_smooth_secs, dt) + imp_sz)
             .clamp(-(clamp_z + cfg.impact_vertical_shift_m), clamp_z + cfg.impact_vertical_shift_m)
             + lean_sz;
+
+        let out_pitch_deg = total_pitch_deg * blend + bike_horizon_deg * level_blend;
+        let out_roll_deg = roll_deg * blend + bike_roll_deg * level_blend;
 
         self.last_speed_mps = planar_speed;
         self.last_slip_deg = slip_rad.to_degrees();
@@ -1229,8 +1255,8 @@ impl DriveCamState {
             look_deg: look_angle_deg,
             blend,
             out_yaw_deg: yaw_deg * blend,
-            out_pitch_deg: total_pitch_deg * blend,
-            out_roll_deg: roll_deg * blend,
+            out_pitch_deg,
+            out_roll_deg,
             shift_x: sx * blend,
             shift_y: sy * blend,
             shift_z: sz * blend,
@@ -1239,8 +1265,8 @@ impl DriveCamState {
 
         let out = CameraOffset {
             yaw_rad: (yaw_deg * blend).to_radians(),
-            pitch_rad: (total_pitch_deg * blend).to_radians(),
-            roll_rad: (roll_deg * blend).to_radians(),
+            pitch_rad: out_pitch_deg.to_radians(),
+            roll_rad: out_roll_deg.to_radians(),
             shift_local: Vec3::new(sx * blend, sy * blend, sz * blend),
         };
         if out.yaw_rad.abs() < 1e-5
@@ -2925,9 +2951,115 @@ mod tests {
         assert!(((half_fov - 1.0) / (full_fov - 1.0) - 0.5).abs() < 0.05);
     }
 
+    #[test]
+    fn motion_scale_scales_offsets_and_fov() {
+        let run = |motion_scale: f32| {
+            let cfg = DriveCamConfig { motion_scale, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            let dt = 0.025;
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut last = None;
+            for _ in 0..80 {
+                let p = identity_pose(x, y, 0.0);
+                last = st.step(0x5555_1000, p, p.right, p.fwd, VehicleClass::Car, false, true, dt, dt, &cfg);
+                x += 8.0 * dt as f64;
+                y += 22.0 * dt as f64;
+            }
+            (last.map_or(0.0, |o| o.yaw_rad), st.fov_scale - 1.0)
+        };
+        let (full_yaw, full_fov) = run(1.0);
+        let (half_yaw, half_fov) = run(0.5);
+        assert!((half_yaw / full_yaw - 0.5).abs() < 0.05, "{half_yaw} of {full_yaw}");
+        assert!((half_fov / full_fov - 0.5).abs() < 0.05, "{half_fov} of {full_fov}");
+        let (no_yaw, no_fov) = run(0.0);
+        assert!(no_yaw.abs() < 1e-4 && no_fov.abs() < 1e-4, "{no_yaw} {no_fov}");
+    }
+
     fn banked_pose(bank_deg: f32, pos: [f64; 3]) -> Pose {
         let (s, c) = bank_deg.to_radians().sin_cos();
         Pose { right: Vec3::new(c, 0.0, -s), up: Vec3::new(s, 0.0, c), pos, ..identity_pose(0.0, 0.0, 0.0) }
+    }
+
+    #[test]
+    fn horizon_leveling_keeps_its_strength_when_motion_is_scaled_down() {
+        let settle = |class: VehicleClass, motion_scale: f32, phone_motion_scale: f32, phone: bool| {
+            let cfg = DriveCamConfig { motion_scale, phone_motion_scale, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            st.set_phone(phone);
+            let dt = 0.02;
+            let mut last = None;
+            for i in 0..150 {
+                let p = banked_pose(30.0, [0.0, 12.0 * f64::from(i) * f64::from(dt), 0.0]);
+                last = st.step(0x8888_0000, p, p.right, p.fwd, class, false, true, dt, dt, &cfg);
+            }
+            last.unwrap_or_default()
+        };
+        for class in [
+            VehicleClass::Car,
+            VehicleClass::Motorbike,
+            VehicleClass::Bicycle,
+            VehicleClass::Quad,
+            VehicleClass::Watercraft,
+            VehicleClass::Plane,
+            VehicleClass::Helicopter,
+        ] {
+            let full = settle(class, 1.0, 0.5, false).roll_rad.to_degrees();
+            assert!(full < -2.0, "{class:?} levels a right bank, got {full}");
+            for (scale, phone) in [(0.5, false), (0.1, false), (1.0, true)] {
+                let roll = settle(class, scale, 0.5, phone).roll_rad.to_degrees();
+                assert!((roll - full).abs() < 0.05, "{class:?} at {scale}, phone {phone}: {roll} against {full}");
+            }
+            for (scale, phone_scale) in [(0.0, 0.5), (1.0, 0.0)] {
+                let off = settle(class, scale, phone_scale, true).roll_rad.to_degrees();
+                assert!(off.abs() < 0.05, "{class:?} at {scale}, phone {phone_scale} should be the plain view, got {off}");
+            }
+        }
+        let [full, half] = [1.0, 0.5].map(|scale| settle(VehicleClass::Motorbike, scale, 0.5, false));
+        assert!((half.shift_local.x / full.shift_local.x - 0.5).abs() < 0.05, "the lean shift is motion and still scales");
+    }
+
+    #[test]
+    fn aircraft_roll_inertia_and_pull_up_look_still_scale_with_motion() {
+        let run = |class: VehicleClass, motion_scale: f32| {
+            let cfg = DriveCamConfig {
+                motion_scale,
+                plane_horizon_level: 0.0,
+                heli_horizon_level: 0.0,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let dt = 0.02;
+            let mut last = None;
+            for i in 0..60 {
+                let p = banked_pose(-30.0 + i as f32, [0.0, 60.0 * f64::from(i) * f64::from(dt), 0.0]);
+                last = st.step(0x8888_1000, p, p.right, p.fwd, class, false, true, dt, dt, &cfg);
+            }
+            last.unwrap_or_default().roll_rad.to_degrees()
+        };
+        for class in [VehicleClass::Plane, VehicleClass::Helicopter] {
+            let (full, half) = (run(class, 1.0), run(class, 0.5));
+            assert!(full < -1.0, "{class:?} rolling right leaves the head behind, got {full}");
+            assert!((half / full - 0.5).abs() < 0.03, "{class:?}: {half} of {full}");
+        }
+
+        let pull = |motion_scale: f32| {
+            let cfg = DriveCamConfig { motion_scale, ..DriveCamConfig::default() };
+            let mut st = DriveCamState::default();
+            let dt = 0.02;
+            let mut last = None;
+            for i in 0..60 {
+                let (s, c) = (i as f32 * 0.4).to_radians().sin_cos();
+                let p = Pose {
+                    fwd: Vec3::new(0.0, c, s),
+                    up: Vec3::new(0.0, -s, c),
+                    ..identity_pose(0.0, 60.0 * f64::from(i) * f64::from(dt), 0.0)
+                };
+                last = st.step(0x8888_2000, p, p.right, p.fwd, VehicleClass::Plane, false, true, dt, dt, &cfg);
+            }
+            last.unwrap_or_default().pitch_rad.to_degrees()
+        };
+        let (full, half) = (pull(1.0), pull(0.5));
+        assert!(full > 1.0 && (half / full - 0.5).abs() < 0.03, "pull-up look: {half} of {full}");
     }
 
     #[test]

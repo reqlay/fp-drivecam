@@ -21,6 +21,7 @@ pub enum PeekSide {
 pub struct DriveCamConfig {
     pub enabled: bool,
     pub drivecam_active: bool,
+    pub motion_scale: f32,
     pub drift_look_strength: f32,
     pub steer_look_deg_per_rads: f32,
     pub max_yaw_deg: f32,
@@ -109,6 +110,7 @@ impl Default for DriveCamConfig {
         Self {
             enabled: true,
             drivecam_active: true,
+            motion_scale: 1.0,
             drift_look_strength: 0.72,
             steer_look_deg_per_rads: 12.0,
             max_yaw_deg: 28.0,
@@ -215,6 +217,7 @@ impl DriveCamConfig {
             match key {
                 "enabled" => if let Some(b) = parse_bool() { cfg.enabled = b; },
                 "drivecam_active" => if let Some(b) = parse_bool() { cfg.drivecam_active = b; },
+                "motion_scale" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.motion_scale = n; },
                 "drift_look_strength" => if let Some(n) = parse_f32(0.0, 1.2) { cfg.drift_look_strength = n; },
                 "steer_look_deg_per_rads" => if let Some(n) = parse_f32(0.0, 40.0) { cfg.steer_look_deg_per_rads = n; },
                 "max_yaw_deg" => if let Some(n) = parse_f32(0.0, 60.0) { cfg.max_yaw_deg = n; },
@@ -337,6 +340,7 @@ impl DriveCamConfig {
             "# fp-drivecam configuration (edits reload live in-game within 1 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
+            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
             "\n",
             "# Look-ahead and drift tracking\n",
             "drift_look_strength = 0.72\n",
@@ -841,6 +845,14 @@ mod tests {
     }
 
     #[test]
+    fn motion_scale_parses_and_clamps() {
+        assert_eq!(DriveCamConfig::default().motion_scale, 1.0);
+        for (value, expected) in [("0.4", 0.4), ("9", 1.0), ("-1", 0.0)] {
+            assert_eq!(DriveCamConfig::parse(&format!("motion_scale = {value}\n")).motion_scale, expected);
+        }
+    }
+
+    #[test]
     fn migrate_respects_legacy_aliases() {
         let existing = concat!(
             "yaw_smooth_secs = 0.25\n",
@@ -866,12 +878,15 @@ mod tests {
 
     #[test]
     fn migrate_v0_5_0_ini_adds_drivecam_active_after_enabled() {
-        let v05 = DriveCamConfig::default_ini().replace("drivecam_active = true\n", "");
+        let v05 = DriveCamConfig::default_ini()
+            .replace("drivecam_active = true\n", "")
+            .replace("motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n", "");
         let migrated = DriveCamConfig::migrate_ini(&v05).expect("expected v0.5.0 migration");
         assert!(migrated.starts_with(concat!(
             "# fp-drivecam configuration (edits reload live in-game within 1 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
+            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
             "\n",
         )));
         assert_eq!(migrated, DriveCamConfig::default_ini());
